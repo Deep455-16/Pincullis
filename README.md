@@ -135,6 +135,21 @@ Every attack is classified as **PASS** (attack blocked) or **FAIL** (attack bypa
 
 P4 hardening closed five concrete issues found during adversarial review: non-standard URL port smuggling and trailing-dot `deny.hosts` normalization bypasses (plus raw/encoded control characters), Unicode NFC/NFD path deny-rule mismatch and missing protection for `.pincullis.restored.json`/`.pincullis-tmp-*` files, `docker run` digest spoofing and unpinned secondary `npx`/`bunx`/`uvx` package flags, renamed/forged restore receipt validation gaps, and malformed JSON-RPC stdout handling in `ExactEnvTransport` (which now closes the upstream immediately to fail closed).
 
+## Security posture reporting (`report`)
+
+Generate a reproducible, evidence-backed security posture report in JSON (`schemaVersion: "1.0.0"`), Markdown, or self-contained HTML (zero external scripts or dependencies, strict CSP and escaping):
+
+```sh
+pincullis report --format json
+pincullis report --format markdown -m examples/pincullis.yaml
+pincullis report --format html --output /tmp/pincullis-report.html
+pincullis report --format json --strict
+```
+
+Every report includes an executive summary, MCP server inventory (env variable **names** only), policy enforcement and read-only audit analysis (probing signals and unused-permission suggestions, never auto-applied), all 54 P4 red-team attack outcomes with `RT-A01`, `RT-B01`, `RT-B09`, and `RT-D01` remaining visibly `FAIL`, a vulnerability register (`Critical`, `High`, `Medium`, `Low`, `Informational`), verification evidence with SHA-256 input hashes distinguishing executed checks from static/unexecuted checks, and all six architectural limitations.
+
+Reports never execute user-configured MCP servers, never export secret values or raw environment variables, reject traversal/symlink/protected output paths, and write files atomically with owner-only permissions (`0600`). Pincullis explicitly states that it records observable policy violations and tool behaviour only and cannot identify who or what an attacker is.
+
 ## Manifest
 
 ```yaml

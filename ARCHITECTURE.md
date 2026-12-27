@@ -12,6 +12,7 @@
 | `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with integrity-verified owner-only backups |
 | `src/redteam.ts` | Policy-only manifest red-team evaluator and 6-category isolated adversarial suite |
 | `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol/filesystem tests |
+| `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`), audit analysis, and evidence integrity hashing |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call

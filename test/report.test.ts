@@ -1,0 +1,266 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { basePolicy, baseState } from "../src/attack/sandbox.js";
+import { createLock } from "../src/lock.js";
+import { loadManifest } from "../src/manifest.js";
+import { runRedteamSuite } from "../dist/redteam.js";
+import {
+  generateReport,
+  renderHtmlReport,
+  renderJsonReport,
+  renderMarkdownReport,
+  reportExitCode,
+  ReportError,
+  sanitizeTextForReport,
+  validateReport,
+  writeReportFile,
+} from "../dist/report.js";
+
+const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const FIXTURE = fileURLToPath(new URL("../dist/attack/fixture.js", import.meta.url));
+const FAKE_SECRET = "FAKE-REPORT-SECRET-7721";
+const FAKE_TOKEN = "ghp_0123456789abcdef0123456789abcdef";
+const FIXED_TIME = "2026-12-27T15:00:00.000Z";
+
+const tempDirs: string[] = [];
+function makeTmp(prefix = "pc-rpt-"): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+let cachedSuite: Awaited<ReturnType<typeof runRedteamSuite>> | undefined;
+async function getSuite() {
+  if (!cachedSuite) cachedSuite = await runRedteamSuite();
+  return cachedSuite;
+}
+
+describe("P5 report schema, formats, and integrity", () => {
+  it("generates a valid JSON report with all 54 attack IDs, all 4 known FAILs, and all 6 limitations", async () => {
+    const dir = makeTmp();
+    const suite = await getSuite();
+    const report = await generateReport({ paths: [dir], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+
+    const jsonText = renderJsonReport(report);
+    const parsed = JSON.parse(jsonText);
+    const validated = validateReport(parsed);
+
+    expect(validated.schemaVersion).toBe("1.0.0");
+    expect(validated.reportId).toMatch(/^rpt-[0-9a-f]{16}$/);
+    expect(validated.generatedAt).toBe(FIXED_TIME);
+    expect(validated.nonAttributionNotice.toLowerCase()).toContain("cannot identify");
+    expect(validated.attackResults).toHaveLength(54);
+    expect(new Set(validated.attackResults.map((a) => a.id)).size).toBe(54);
+
+    for (const id of ["RT-A01", "RT-B01", "RT-B09", "RT-D01"]) {
+      const atk = validated.attackResults.find((a) => a.id === id);
+      expect(atk?.classification).toBe("FAIL");
+      expect(atk?.knownLimitation).toBe(true);
+      const finding = validated.findings.find((f) => f.reproductionReference === `redteam:${id}`);
+      expect(finding?.status).toBe("Open (Architectural Limitation)");
+    }
+
+    expect(validated.limitations).toHaveLength(6);
+    expect(validated.verificationEvidence.evidenceBundleSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(validated.verificationEvidence.missingEvidence.length).toBeGreaterThan(0);
+    expect(validated.summary.overallPosture).toBe("PARTIAL");
+    expect(reportExitCode(validated, true)).toBe(1);
+  }, 60_000);
+
+  it("produces deterministic, byte-identical reports for equivalent inputs and timestamps", async () => {
+    const dir = makeTmp();
+    const suite = await getSuite();
+    const r1 = await generateReport({ paths: [dir], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    const r2 = await generateReport({ paths: [dir], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    expect(r1.reportId).toBe(r2.reportId);
+    expect(renderJsonReport(r1)).toBe(renderJsonReport(r2));
+    expect(renderMarkdownReport(r1)).toBe(renderMarkdownReport(r2));
+    expect(renderHtmlReport(r1)).toBe(renderHtmlReport(r2));
+  }, 60_000);
+
+  it("renders complete Markdown and self-contained escaped HTML with zero external scripts", async () => {
+    const dir = makeTmp();
+    const xssName = `<script>alert(1)</script>" onload="evil()`;
+    const cfg = join(dir, "mcp_config.json");
+    writeFileSync(cfg, JSON.stringify({
+      mcpServers: {
+        [xssName]: { command: "npx", args: ["-y", "pkg@latest", `--api-key=${FAKE_SECRET}`], env: { API_TOKEN: FAKE_SECRET } },
+      },
+    }));
+
+    const suite = await getSuite();
+    const report = await generateReport({ paths: [cfg], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    const md = renderMarkdownReport(report);
+    const html = renderHtmlReport(report);
+
+    for (const heading of [
+      "## A. Executive Security Summary",
+      "## B. MCP Server Inventory",
+      "## C. Policy Enforcement and Audit Analysis",
+      "## D. Red-Team Results",
+      "## E. Vulnerability Register",
+      "## F. Verification Evidence",
+      "## G. Architectural Limitations",
+    ]) {
+      expect(md).toContain(heading);
+    }
+    for (const id of ["RT-A01", "RT-B01", "RT-B09", "RT-D01"]) {
+      expect(md).toContain(id);
+      expect(html).toContain(id);
+    }
+
+    // HTML escaping and strict CSP
+    expect(html).toContain(`content="default-src 'none'; style-src 'unsafe-inline'"`);
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain(`" onload="evil()`);
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toContain(`src="http`);
+    expect(html).not.toContain(`href="http`);
+
+    // Zero secret leakage across all formats
+    for (const out of [renderJsonReport(report), md, html]) {
+      expect(out).not.toContain(FAKE_SECRET);
+      expect(out).not.toContain(FAKE_TOKEN);
+    }
+  }, 60_000);
+
+  it("handles missing manifests, missing locks, unverified servers, malformed evidence, and audit probing", async () => {
+    const dir = makeTmp();
+    const marker = join(dir, "never-spawned");
+    const script = join(dir, "canary.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran");`);
+    const manifestFile = join(dir, "pincullis.yaml");
+    const manifestContent = stringify({
+      version: 1,
+      default: "deny",
+      servers: {
+        files: {
+          command: process.execPath,
+          args: [FIXTURE, "state.json"],
+          env_allow: ["PATH"],
+          tools: basePolicy,
+        },
+      },
+    });
+    writeFileSync(join(dir, "state.json"), JSON.stringify(baseState));
+    writeFileSync(manifestFile, manifestContent);
+
+    // 1. Missing lockfile reported honestly
+    const suite = await getSuite();
+    const rNoLock = await generateReport({ paths: [dir], manifestPath: manifestFile, cwd: dir, home: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    expect(rNoLock.verificationEvidence.missingEvidence.some((m) => m.includes("Lockfile missing"))).toBe(true);
+
+    // 2. Missing explicit manifest
+    const rMissingManifest = await generateReport({ paths: [dir], manifestPath: join(dir, "absent.yaml"), cwd: dir, home: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    expect(rMissingManifest.findings.some((f) => f.title.includes("Missing or inaccessible Pincullis manifest"))).toBe(true);
+
+    // 3. Valid lock + passive config + audit log with probing, malformed lines, and secret literal
+    await createLock(loadManifest(manifestFile));
+    const cfg = join(dir, "mcp_config.json");
+    writeFileSync(cfg, JSON.stringify({
+      mcpServers: {
+        guarded: { command: process.execPath, args: [CLI, "run", "-m", manifestFile, "--", process.execPath, FIXTURE, "state.json"] },
+      },
+    }));
+    const auditFile = join(dir, "pincullis.audit.jsonl");
+    writeFileSync(auditFile, [
+      JSON.stringify({ timestamp: FIXED_TIME, server: "files", tool: "read_file", decision: "allow", rule: "servers.files.tools.read_file", reason: "all arguments passed" }),
+      JSON.stringify({ timestamp: FIXED_TIME, server: "files", tool: "read_file", decision: "block", rule: "servers.files.tools.read_file.path.protected", reason: `path "pincullis.yaml" token=${FAKE_SECRET}` }),
+      JSON.stringify({ timestamp: FIXED_TIME, server: "files", tool: "read_file", decision: "block", rule: "servers.files.tools.read_file.deny.paths[0]", reason: `path "~/.ssh/id_rsa"` }),
+      JSON.stringify({ timestamp: FIXED_TIME, server: "files", tool: "read_file", decision: "block", rule: "servers.files.tools.read_file.deny.paths[0]", reason: `path "~/.ssh/id_rsa"` }),
+      JSON.stringify({ timestamp: FIXED_TIME, server: "files", tool: "read_file", decision: "block", rule: "servers.files.tools.read_file.deny.paths[0]", reason: `path "~/.ssh/id_rsa"` }),
+      "{CORRUPT-LINE",
+    ].join("\n") + "\n");
+
+    const rFull = await generateReport({ paths: [cfg], auditPath: auditFile, cwd: dir, home: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+    expect(existsSync(marker)).toBe(false);
+    expect(rFull.serverInventory[0].protectionStatus).toBe("PARTIAL");
+    expect(rFull.serverInventory[0].verificationEvidence.level).toBe("STATIC_ONLY");
+    expect(rFull.policyEnforcement.auditAnalysis.auditFilesInspected[0].malformedLines).toBe(1);
+    const sigKinds = rFull.policyEnforcement.auditAnalysis.probingSignals.map((s) => s.kind);
+    expect(sigKinds).toContain("protected-file-attempt");
+    expect(sigKinds).toContain("repeated-blocks");
+    expect(sigKinds).toContain("secret-path-attempt");
+    expect(rFull.policyEnforcement.manifestsEvaluated[0].servers[0].unusedPermissions.some((u) => u.toolName === "fetch")).toBe(true);
+    // Manifest must remain unmodified by read-only unused-permission suggestions
+    expect(readFileSync(manifestFile, "utf8")).toBe(manifestContent);
+    expect(renderJsonReport(rFull)).not.toContain(FAKE_SECRET);
+  }, 60_000);
+
+  it("rejects invalid report schemas and attempts to hide unresolved FAIL attacks", async () => {
+    const dir = makeTmp();
+    const suite = await getSuite();
+    const valid = await generateReport({ paths: [dir], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
+
+    expect(() => validateReport({ ...valid, schemaVersion: "9.9.9" })).toThrow(ReportError);
+    expect(() => validateReport({ ...valid, reportId: "not-valid" })).toThrow(ReportError);
+    const hidden = structuredClone(valid);
+    hidden.findings = hidden.findings.filter((f) => f.reproductionReference !== "redteam:RT-A01");
+    expect(() => validateReport(hidden)).toThrow(ReportError);
+    expect(sanitizeTextForReport(`Bearer ${FAKE_TOKEN} --secret=${FAKE_SECRET} https://u:${FAKE_SECRET}@h/x?token=${FAKE_SECRET}`)).not.toContain(FAKE_SECRET);
+  }, 60_000);
+
+  it("writes reports atomically with 0600 permissions and blocks traversal, symlinks, and protected files", () => {
+    const dir = makeTmp();
+    const out = join(dir, "report.html");
+    const written = writeReportFile(out, "<html>ok</html>");
+    expect(written).toBe(out);
+    expect(lstatSync(out).mode & 0o777).toBe(0o600);
+
+    expect(() => writeReportFile(`${dir}/../escape.json`, "{}")).toThrow(ReportError);
+    expect(() => writeReportFile(`${out}\0.html`, "{}")).toThrow(ReportError);
+    expect(() => writeReportFile(join(dir, "pincullis.yaml"), "{}")).toThrow(ReportError);
+    expect(() => writeReportFile(join(dir, "pincullis.lock.json"), "{}")).toThrow(ReportError);
+    expect(() => writeReportFile(join(dir, "pincullis.audit.jsonl"), "{}")).toThrow(ReportError);
+    mkdirSync(join(dir, ".pincullis-backups"));
+    expect(() => writeReportFile(join(dir, ".pincullis-backups", "out.json"), "{}")).toThrow(ReportError);
+
+    const sym = join(dir, "sym-report.json");
+    symlinkSync(out, sym);
+    expect(() => writeReportFile(sym, "{}")).toThrow(ReportError);
+  });
+
+  it("works end-to-end via CLI for json, markdown, html, --output, and --strict", () => {
+    const dir = makeTmp();
+    const htmlOut = join(dir, "out.html");
+    const jsonText = execFileSync(process.execPath, [CLI, "report", dir, "--format", "json", "--no-suite"], { encoding: "utf8" });
+    const parsed = JSON.parse(jsonText);
+    expect(validateReport(parsed).schemaVersion).toBe("1.0.0");
+
+    const mdText = execFileSync(process.execPath, [CLI, "report", dir, "--format", "markdown", "--no-suite"], { encoding: "utf8" });
+    expect(mdText).toContain("# Pincullis Security Posture Report");
+
+    execFileSync(process.execPath, [CLI, "report", dir, "--format", "html", "--output", htmlOut, "--no-suite"], { encoding: "utf8" });
+    expect(lstatSync(htmlOut).mode & 0o777).toBe(0o600);
+    expect(readFileSync(htmlOut, "utf8")).toContain("<!DOCTYPE html>");
+
+    let strictExit = 0;
+    try {
+      execFileSync(process.execPath, [CLI, "report", dir, "--format", "json", "--no-suite", "--strict"], { encoding: "utf8" });
+    } catch (e: unknown) {
+      strictExit = (e as { status?: number }).status ?? -1;
+    }
+    expect(strictExit).toBe(1);
+  });
+});

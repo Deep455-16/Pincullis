@@ -12,6 +12,14 @@ import { launchHash } from "./pin.js";
 import { formatProtectResult, protect, ProtectError, unprotect } from "./protect.js";
 import { serve } from "./proxy.js";
 import { evaluateManifestRedteam, formatRedteamReport, redteamExitCode, runRedteamSuite } from "./redteam.js";
+import {
+  generateReport,
+  renderReport,
+  reportExitCode,
+  ReportError,
+  writeReportFile,
+  type ReportFormat,
+} from "./report.js";
 import { formatScanReport, scan, scanExitCode } from "./scan.js";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
@@ -203,6 +211,54 @@ program
     const report = opts.suite ? await runRedteamSuite() : evaluateManifestRedteam(opts.manifest);
     console.log(opts.json ? JSON.stringify(report, null, 2) : formatRedteamReport(report));
     process.exitCode = redteamExitCode(report, Boolean(opts.strict));
+  });
+program
+  .command("report [paths...]")
+  .description("generate a security posture report in JSON, Markdown, or self-contained HTML")
+  .option("-m, --manifest <file>", "explicit Pincullis manifest file")
+  .option("-a, --audit <file>", "explicit Pincullis audit log file")
+  .option("-f, --format <format>", "output format: json, markdown, or html", "markdown")
+  .option("--json", "shorthand for --format json")
+  .option("-o, --output <path>", "write report atomically (0600) to file")
+  .option("--no-suite", "skip running the isolated 54-case P4 red-team suite")
+  .option("--strict", "exit non-zero unless posture is PROTECTED with no open findings or missing evidence")
+  .action(async (paths: string[], opts: {
+    manifest?: string;
+    audit?: string;
+    format: string;
+    json?: boolean;
+    output?: string;
+    suite?: boolean;
+    strict?: boolean;
+  }) => {
+    try {
+      const normalized = opts.format.toLowerCase();
+      if (normalized !== "json" && normalized !== "markdown" && normalized !== "html") {
+        throw new ReportError("report.invalid-format", `unsupported format "${opts.format}" (expected json, markdown, or html)`);
+      }
+      if (opts.json && normalized !== "json" && normalized !== "markdown") {
+        throw new ReportError("report.invalid-format", "cannot combine --json with non-json --format");
+      }
+      const format: ReportFormat = opts.json ? "json" : (normalized as ReportFormat);
+      const report = await generateReport({
+        paths,
+        manifestPath: opts.manifest,
+        auditPath: opts.audit,
+        runSuite: opts.suite !== false,
+      });
+      const rendered = renderReport(report, format);
+      if (opts.output) {
+        const written = writeReportFile(opts.output, rendered);
+        process.stderr.write(`wrote ${format} report ${report.reportId} to ${written}\n`);
+      } else {
+        process.stdout.write(rendered);
+      }
+      process.exitCode = reportExitCode(report, Boolean(opts.strict));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error(message);
+      process.exitCode = 1;
+    }
   });
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);
