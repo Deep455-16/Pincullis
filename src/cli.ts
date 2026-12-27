@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
 import { formatTable, runSuite } from "./attack/suite.js";
 import { demo } from "./demo.js";
@@ -9,6 +10,7 @@ import { createLock, verify } from "./lock.js";
 import { loadManifest, type Manifest } from "./manifest.js";
 import { launchHash } from "./pin.js";
 import { serve } from "./proxy.js";
+import { formatScanReport, scan, scanExitCode } from "./scan.js";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
 const command = (name: string, description: string) =>
@@ -44,6 +46,35 @@ command("learn", "observe a session and draft a manifest").argument("<server...>
   const m = loadManifest(manifest);
   await learn(m, serverFor(m, server));
 });
+program
+  .command("scan [paths...]")
+  .description("passively scan MCP client configs without starting servers")
+  .option("--json", "output scan report as JSON")
+  .option("--verify", "run live verify on locked Pincullis servers (asks confirmation first)")
+  .option("-y, --yes", "confirm live verify without prompting")
+  .action(async (paths: string[], opts: { json?: boolean; verify?: boolean; yes?: boolean }) => {
+    const confirm = opts.verify
+      ? opts.yes
+        ? async () => true
+        : async (candidates: { name: string }[]) => {
+            if (!process.stdin.isTTY) {
+              process.stderr.write("Skipping live verify: non-interactive stdin (pass -y/--yes to confirm).\n");
+              return false;
+            }
+            const rl = createInterface({ input: process.stdin, output: process.stderr });
+            try {
+              const names = candidates.map((c) => c.name).join(", ");
+              const ans = await rl.question(`Live verify will start ${candidates.length} locked MCP server(s) (${names}). Continue? [y/N] `);
+              return /^y(es)?$/i.test(ans.trim());
+            } finally {
+              rl.close();
+            }
+          }
+      : undefined;
+    const report = await scan(paths, { verify: opts.verify, confirm });
+    console.log(opts.json ? JSON.stringify(report, null, 2) : formatScanReport(report));
+    process.exitCode = scanExitCode(report);
+  });
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);
 

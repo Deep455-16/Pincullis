@@ -85,6 +85,25 @@ Verified through the live Antigravity MCP client (`pincullis_p1_test` routing `@
 
 `pincullis learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
 
+## Scanning MCP configurations (`scan`)
+
+`pincullis scan` inspects Claude Desktop, Cursor, VS Code, and Antigravity MCP configuration files **without starting any discovered servers**:
+
+```sh
+pincullis scan                                       # default client locations
+pincullis scan /path/to/mcp_config.json              # single file
+pincullis scan /path/to/project --json               # directory scan, JSON output
+pincullis scan /path/to/mcp_config.json --verify     # asks before running live verify
+```
+
+Each server is classified as:
+
+- **PROTECTED**: only when **all four** conditions hold — routed behind `pincullis run`, pinned launch version/digest, valid matching lockfile, and a passed live verify (`--verify`). A static scan alone never reports `PROTECTED`.
+- **PARTIAL**: behind `pincullis run`, but missing pinning, a valid lockfile, or live verification.
+- **UNPROTECTED**: direct stdio launch, `pincullis learn`, remote HTTP/SSE endpoint, or invalid server entry.
+
+`scan` is read-only, prints environment variable **names** only (redacting inline credential arguments and URL credentials), cites `notChecked` items honestly, and exits non-zero if any server is not `PROTECTED` or any medium/high finding is reported.
+
 ## Manifest
 
 ```yaml

@@ -8,6 +8,7 @@
 | `src/lock.ts` | `lock`, `verify`, name and definition checks |
 | `src/policy.ts` | Glob, path, URL, argument, and unconditional protected-file/folder decisions |
 | `src/proxy.ts` | The gate and audit log |
+| `src/scan.ts` | Passive MCP config discovery, static checks, and optional confirmed live verify |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call
