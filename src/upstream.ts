@@ -44,6 +44,8 @@ class ExactEnvTransport implements Transport {
           for (let m = this.buffer.readMessage(); m; m = this.buffer.readMessage()) this.onmessage?.(m);
         } catch (e) {
           this.onerror?.(e as Error);
+          // Fail closed on malformed JSON-RPC framing so a desynced upstream cannot stay active.
+          void this.close();
         }
       });
     });

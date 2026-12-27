@@ -121,6 +121,20 @@ pincullis unprotect --config ~/.gemini/config/mcp_config.json --server my-server
 - **Security safeguards**: Rejects path traversal (`..` / NUL), symlinks (config, manifest, backup dir, backup file), duplicate JSON keys, prototype-pollution keys (`__proto__`, `constructor`, `prototype`), inline CLI credentials, unpinned launches, shell wrappers, control characters, and concurrent/TOCTOU edits. Atomic temp-file + `fsync` + `rename` writes roll back manifest/lock/backup changes on interruption or failure.
 - **Recovery & limitations**: If a server entry was manually edited after `protect`, `unprotect` fails closed (`config.concurrent-modification`); inspect the diff against the backup JSON before deciding whether to overwrite manually. If a backup is missing, tampered, substituted, or has group/other permissions, `unprotect` refuses to restore. Pincullis only wraps stdio servers (remote HTTP/SSE URLs are rejected) and cannot protect against compromised local user accounts with write access to `.pincullis-backups/`.
 
+## Adversarial red-team testing (`redteam`)
+
+Evaluate hostile tool calls either statically against your manifest (never starting or forwarding calls to your configured servers) or via the full 54-case, 6-category isolated adversarial suite:
+
+```sh
+pincullis redteam -m pincullis.yaml          # policy-only hostile call generation & gap report
+pincullis redteam --suite                    # 54 attacks across categories A-F on isolated fixtures
+pincullis redteam --suite --json --strict    # machine-readable JSON; exit 1 on any FAIL/gap
+```
+
+Every attack is classified as **PASS** (attack blocked) or **FAIL** (attack bypassed). Known architectural limits are explicitly reported as `FAIL (known limitation)` rather than hidden: free-text smuggling through declared `args`, internal OS file reads inside an allowed call, post-check TOCTOU symlink swaps between proxy `decide()` and upstream `open()`, and in-place script rewrites that leave `command`, `args`, and exported `tools/list` unchanged.
+
+P4 hardening closed five concrete issues found during adversarial review: non-standard URL port smuggling and trailing-dot `deny.hosts` normalization bypasses (plus raw/encoded control characters), Unicode NFC/NFD path deny-rule mismatch and missing protection for `.pincullis.restored.json`/`.pincullis-tmp-*` files, `docker run` digest spoofing and unpinned secondary `npx`/`bunx`/`uvx` package flags, renamed/forged restore receipt validation gaps, and malformed JSON-RPC stdout handling in `ExactEnvTransport` (which now closes the upstream immediately to fail closed).
+
 ## Manifest
 
 ```yaml

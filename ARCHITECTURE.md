@@ -10,6 +10,8 @@
 | `src/proxy.ts` | The gate and audit log |
 | `src/scan.ts` | Passive MCP config discovery, static checks, and optional confirmed live verify |
 | `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with integrity-verified owner-only backups |
+| `src/redteam.ts` | Policy-only manifest red-team evaluator and 6-category isolated adversarial suite |
+| `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol/filesystem tests |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call

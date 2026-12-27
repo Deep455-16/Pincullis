@@ -11,6 +11,7 @@ import { loadManifest, type Manifest } from "./manifest.js";
 import { launchHash } from "./pin.js";
 import { formatProtectResult, protect, ProtectError, unprotect } from "./protect.js";
 import { serve } from "./proxy.js";
+import { evaluateManifestRedteam, formatRedteamReport, redteamExitCode, runRedteamSuite } from "./redteam.js";
 import { formatScanReport, scan, scanExitCode } from "./scan.js";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
@@ -190,6 +191,18 @@ program
       }
       process.exitCode = 1;
     }
+  });
+program
+  .command("redteam")
+  .description("evaluate hostile tool calls against policy only (or run the 6-category --suite)")
+  .option("-m, --manifest <file>", "manifest file", "pincullis.yaml")
+  .option("--suite", "run the 54-case isolated adversarial suite against controlled fixtures")
+  .option("--strict", "exit non-zero on known limitations and medium gaps too")
+  .option("--json", "output report as JSON")
+  .action(async (opts: { manifest: string; suite?: boolean; strict?: boolean; json?: boolean }) => {
+    const report = opts.suite ? await runRedteamSuite() : evaluateManifestRedteam(opts.manifest);
+    console.log(opts.json ? JSON.stringify(report, null, 2) : formatRedteamReport(report));
+    process.exitCode = redteamExitCode(report, Boolean(opts.strict));
   });
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);

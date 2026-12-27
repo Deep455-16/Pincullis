@@ -564,6 +564,9 @@ function readVerifiedReceipt(filePath: string, expectedConfigPath: string, expec
   if (body.configPath !== expectedConfigPath || body.serverName !== expectedServerName) {
     throw new ProtectError("backup.substituted", `restore receipt "${filePath}" does not match "${expectedServerName}" in "${expectedConfigPath}"`);
   }
+  if (basename(filePath) !== `${body.backupId}${RECEIPT_SUFFIX}`) {
+    throw new ProtectError("backup.tampered", `restore receipt filename "${basename(filePath)}" does not match backupId "${body.backupId}"`);
+  }
   return parsed.data;
 }
 
@@ -603,9 +606,37 @@ function loadServerBackupState(realConfigPath: string, serverName: string): {
           // Ignore unrelated files whose filename does not reference this server.
         }
       }
-    } else if (name.endsWith(RECEIPT_SUFFIX) && name.includes(hexToken)) {
-      const receipt = readVerifiedReceipt(full, realConfigPath, serverName);
-      receipts.set(receipt.backupId, receipt);
+    } else if (name.endsWith(RECEIPT_SUFFIX)) {
+      const matchesName = name.includes(hexToken);
+      if (matchesName) {
+        const receipt = readVerifiedReceipt(full, realConfigPath, serverName);
+        receipts.set(receipt.backupId, receipt);
+      } else {
+        try {
+          const st = lstatSync(full);
+          if (st.isFile() && !st.isSymbolicLink()) {
+            const raw = JSON.parse(readFileSync(full, "utf8")) as { serverName?: string; configPath?: string };
+            if (raw?.serverName === serverName && raw?.configPath === realConfigPath) {
+              const receipt = readVerifiedReceipt(full, realConfigPath, serverName);
+              receipts.set(receipt.backupId, receipt);
+            }
+          }
+        } catch (e) {
+          if (e instanceof ProtectError) throw e;
+        }
+      }
+    }
+  }
+
+  // Cross-check every receipt against its corresponding verified backup.
+  const backupById = new Map(backups.map((b) => [b.bundle.metadata.backupId, b.bundle]));
+  for (const [backupId, receipt] of receipts.entries()) {
+    const matched = backupById.get(backupId);
+    if (!matched) {
+      throw new ProtectError("backup.tampered", `restore receipt "${backupId}" has no matching verified backup`);
+    }
+    if (receipt.restoredServerHash !== matched.metadata.originalServerHash) {
+      throw new ProtectError("backup.tampered", `restore receipt "${backupId}" restoredServerHash does not match backup originalServerHash`);
     }
   }
   return { backups, receipts };
