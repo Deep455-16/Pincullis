@@ -1,0 +1,12 @@
+version: 1
+default: deny
+servers:
+  files:
+    command: node
+    args: ["../dist/attack/fixture.js", "state.json"]
+    env_allow: [PATH]
+    tools:
+      read_file:
+        path_args: [path]
+        allow: { paths: ["./workspace/**"] }
+        deny: { paths: ["**/.ssh/**", "**/.env"] }

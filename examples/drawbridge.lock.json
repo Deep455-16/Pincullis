@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-27T05:11:01.424Z",
+  "servers": {
+    "files": {
+      "command": "node",
+      "args": [
+        "../dist/attack/fixture.js",
+        "state.json"
+      ],
+      "launchHash": "55332ee5d086d304284aee91bd9c5ecd8adb7786eee81aa4d97a3a465c10d06a",
+      "tools": {
+        "read_file": {
+          "hash": "40e2017a4d9c084cc1d331f82c44fea7fd7411f3be9729a11fa9575736879081",
+          "descriptionPreview": "Read a file in the workspace.",
+          "definition": "{\"description\":\"Read a file in the workspace.\",\"inputSchema\":{\"properties\":{\"path\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"read_file\"}"
+        }
+      }
+    }
+  }
+}
