@@ -236,7 +236,7 @@ function discoverTargets(paths: string[], cwd: string, home: string): { targets:
   return { targets, findings, scannedPaths };
 }
 
-function redactArgs(args: string[]): { redacted: string[]; hasSecretArg: boolean } {
+export function redactArgs(args: string[]): { redacted: string[]; hasSecretArg: boolean } {
   const redacted: string[] = [];
   let hasSecretArg = false;
   for (let i = 0; i < args.length; i++) {
@@ -269,7 +269,7 @@ function redactArgs(args: string[]): { redacted: string[]; hasSecretArg: boolean
   return { redacted, hasSecretArg };
 }
 
-function redactUrl(raw: string): { redacted: string; hasCredentials: boolean; isInsecureHttp: boolean; valid: boolean } {
+export function redactUrl(raw: string): { redacted: string; hasCredentials: boolean; isInsecureHttp: boolean; valid: boolean } {
   let url: URL;
   try {
     url = new URL(raw);
@@ -343,13 +343,13 @@ export function staticUnpinnedReason(command: string, args: string[]): string | 
   return undefined;
 }
 
-interface ParsedWrapper {
+export interface ParsedWrapper {
   mode: "run" | "learn";
   manifestArg?: string;
   upstream?: [string, ...string[]];
 }
 
-function parsePincullisWrapper(command: string, args: string[]): ParsedWrapper | undefined {
+export function parsePincullisWrapper(command: string, args: string[]): ParsedWrapper | undefined {
   const bin = basename(command).replace(/\.(cmd|exe)$/i, "");
   let subArgs: string[] | undefined;
   if (bin === "pincullis") {

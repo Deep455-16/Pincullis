@@ -104,6 +104,23 @@ Each server is classified as:
 
 `scan` is read-only, prints environment variable **names** only (redacting inline credential arguments and URL credentials), cites `notChecked` items honestly, and exits non-zero if any server is not `PROTECTED` or any medium/high finding is reported.
 
+## Protecting and restoring MCP servers (`protect` / `unprotect`)
+
+Route an existing stdio MCP server through Pincullis with an integrity-verified, owner-only backup, or safely restore the original configuration:
+
+```sh
+pincullis protect --config ~/.gemini/config/mcp_config.json --server my-server --dry-run
+pincullis protect --config ~/.gemini/config/mcp_config.json --server my-server --lock
+pincullis unprotect --config ~/.gemini/config/mcp_config.json --server my-server --dry-run
+pincullis unprotect --config ~/.gemini/config/mcp_config.json --server my-server
+```
+
+- **Dry-run & confirmation**: Both commands print a redacted diff and require confirmation (interactive prompt or `-y/--yes` for non-interactive use). `--json` outputs machine-readable status, rule citations, and redacted diffs.
+- **What `PROTECTED` requires**: Just rewriting a client config to call `pincullis run` only yields `PARTIAL`. `protect` reports `PROTECTED` **only** when the server is behind Pincullis, pinned, locked, and live verification passes (`--lock` or `--verify`).
+- **Backup & recovery design**: Backups live in `<config-dir>/.pincullis-backups/` (`chmod 0700`) with a local `.gitignore` (`*`). Each `<backupId>.pincullis.bak.json` (`chmod 0600`) stores a unique backup ID, Pincullis version, timestamp, original/protected config & server SHA-256 hashes, redacted metadata (env variable **names** only), the exact restoration payload, and an overall `integrityHash`. Every `unprotect` checks permissions, schema, `integrityHash`, target `configPath`/`serverName` binding, and concurrent edits before atomically restoring only the targeted server entry and recording a `<backupId>.pincullis.restored.json` receipt. Manifests, lockfiles, audit logs, and backups are preserved as evidence.
+- **Security safeguards**: Rejects path traversal (`..` / NUL), symlinks (config, manifest, backup dir, backup file), duplicate JSON keys, prototype-pollution keys (`__proto__`, `constructor`, `prototype`), inline CLI credentials, unpinned launches, shell wrappers, control characters, and concurrent/TOCTOU edits. Atomic temp-file + `fsync` + `rename` writes roll back manifest/lock/backup changes on interruption or failure.
+- **Recovery & limitations**: If a server entry was manually edited after `protect`, `unprotect` fails closed (`config.concurrent-modification`); inspect the diff against the backup JSON before deciding whether to overwrite manually. If a backup is missing, tampered, substituted, or has group/other permissions, `unprotect` refuses to restore. Pincullis only wraps stdio servers (remote HTTP/SSE URLs are rejected) and cannot protect against compromised local user accounts with write access to `.pincullis-backups/`.
+
 ## Manifest
 
 ```yaml

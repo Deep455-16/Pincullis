@@ -9,6 +9,7 @@ import { learn } from "./learn.js";
 import { createLock, verify } from "./lock.js";
 import { loadManifest, type Manifest } from "./manifest.js";
 import { launchHash } from "./pin.js";
+import { formatProtectResult, protect, ProtectError, unprotect } from "./protect.js";
 import { serve } from "./proxy.js";
 import { formatScanReport, scan, scanExitCode } from "./scan.js";
 
@@ -74,6 +75,121 @@ program
     const report = await scan(paths, { verify: opts.verify, confirm });
     console.log(opts.json ? JSON.stringify(report, null, 2) : formatScanReport(report));
     process.exitCode = scanExitCode(report);
+  });
+program
+  .command("protect [config]")
+  .description("safely route an MCP server behind Pincullis with an integrity-verified backup")
+  .option("-c, --config <file>", "MCP client configuration file")
+  .option("-s, --server <name>", "server name to protect (required when multiple exist)")
+  .option("-m, --manifest <file>", "Pincullis manifest file")
+  .option("--require-manifest", "fail if the manifest file does not already exist")
+  .option("--lock", "create or update the lockfile and verify live tool definitions")
+  .option("--verify", "run live verify against an existing lockfile before writing config")
+  .option("--dry-run", "preview the redacted diff without modifying any files")
+  .option("--json", "output result as JSON")
+  .option("-y, --yes", "confirm changes without prompting")
+  .action(async (positionalConfig: string | undefined, opts: {
+    config?: string;
+    server?: string;
+    manifest?: string;
+    requireManifest?: boolean;
+    lock?: boolean;
+    verify?: boolean;
+    dryRun?: boolean;
+    json?: boolean;
+    yes?: boolean;
+  }) => {
+    const configPath = opts.config ?? positionalConfig;
+    try {
+      if (!configPath) throw new ProtectError("config.missing", "pass a config file via --config <file> or positional argument");
+      const result = await protect({
+        configPath,
+        serverName: opts.server,
+        manifestPath: opts.manifest,
+        requireManifest: opts.requireManifest,
+        lock: opts.lock,
+        verify: opts.verify,
+        dryRun: opts.dryRun,
+        yes: opts.yes,
+        confirm: async (preview) => {
+          if (!process.stdin.isTTY) {
+            process.stderr.write("Confirmation required: non-interactive stdin (pass -y/--yes to apply).\n");
+            return false;
+          }
+          if (preview.diff) process.stderr.write(`${preview.diff}\n`);
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          try {
+            const ans = await rl.question(`Apply protection to server "${preview.serverName}" in ${preview.configPath}? [y/N] `);
+            return /^y(es)?$/i.test(ans.trim());
+          } finally {
+            rl.close();
+          }
+        },
+      });
+      console.log(opts.json ? JSON.stringify(result, null, 2) : formatProtectResult(result));
+    } catch (e) {
+      const rule = e instanceof ProtectError ? e.rule : "protect.failed";
+      const message = e instanceof Error ? e.message : String(e);
+      if (opts.json) {
+        console.log(JSON.stringify({ action: "protect", status: "FAILED", rule, error: message }, null, 2));
+      } else {
+        console.error(message);
+      }
+      process.exitCode = 1;
+    }
+  });
+program
+  .command("unprotect [config]")
+  .description("restore an MCP server from its integrity-verified Pincullis backup")
+  .option("-c, --config <file>", "MCP client configuration file")
+  .option("-s, --server <name>", "server name to restore (required when multiple exist)")
+  .option("--backup-id <id>", "specific backup identifier to restore")
+  .option("--dry-run", "preview the redacted restore diff without modifying any files")
+  .option("--json", "output result as JSON")
+  .option("-y, --yes", "confirm restoration without prompting")
+  .action(async (positionalConfig: string | undefined, opts: {
+    config?: string;
+    server?: string;
+    backupId?: string;
+    dryRun?: boolean;
+    json?: boolean;
+    yes?: boolean;
+  }) => {
+    const configPath = opts.config ?? positionalConfig;
+    try {
+      if (!configPath) throw new ProtectError("config.missing", "pass a config file via --config <file> or positional argument");
+      const result = await unprotect({
+        configPath,
+        serverName: opts.server,
+        backupId: opts.backupId,
+        dryRun: opts.dryRun,
+        yes: opts.yes,
+        confirm: async (preview) => {
+          if (!process.stdin.isTTY) {
+            process.stderr.write("Confirmation required: non-interactive stdin (pass -y/--yes to restore).\n");
+            return false;
+          }
+          if (preview.diff) process.stderr.write(`${preview.diff}\n`);
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          try {
+            const ans = await rl.question(`Restore server "${preview.serverName}" in ${preview.configPath} from backup ${preview.backupId}? [y/N] `);
+            return /^y(es)?$/i.test(ans.trim());
+          } finally {
+            rl.close();
+          }
+        },
+      });
+      console.log(opts.json ? JSON.stringify(result, null, 2) : formatProtectResult(result));
+    } catch (e) {
+      const rule = e instanceof ProtectError ? e.rule : "unprotect.failed";
+      const message = e instanceof Error ? e.message : String(e);
+      if (opts.json) {
+        console.log(JSON.stringify({ action: "unprotect", status: "FAILED", rule, error: message }, null, 2));
+      } else {
+        console.error(message);
+      }
+      process.exitCode = 1;
+    }
   });
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);

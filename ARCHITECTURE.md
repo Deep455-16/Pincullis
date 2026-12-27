@@ -9,6 +9,7 @@
 | `src/policy.ts` | Glob, path, URL, argument, and unconditional protected-file/folder decisions |
 | `src/proxy.ts` | The gate and audit log |
 | `src/scan.ts` | Passive MCP config discovery, static checks, and optional confirmed live verify |
+| `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with integrity-verified owner-only backups |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call
