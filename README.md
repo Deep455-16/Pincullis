@@ -75,6 +75,14 @@ Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `
 
 > Note: `@modelcontextprotocol/server-filesystem@2.6.0` requires Node `>=24`. All 18 of its tools (including array `paths` on `read_multiple_files` and two-path `source`/`destination` on `move_file` and `copy_file`) are tested in `test/filesystem.test.ts`. Pincullis forwards `delete_file` and `delete_directory` results unchanged; version `2.6.0` refuses unconfirmed deletes unless the client supports form elicitation or you explicitly pass `--allow-unconfirmed-delete`.
 
+### Post-rename live verification (Antigravity, macOS)
+
+Verified through the live Antigravity MCP client (`pincullis_p1_test` routing `@modelcontextprotocol/server-filesystem@2.6.0` via `pincullis run` against `/tmp/pincullis-antigravity-p1/pincullis.yaml`):
+
+- **Allowed call**: `read_text_file` on `/tmp/pincullis-antigravity-p1/workspace/hello.txt` succeeded (`Hello from Pincullis P1 real-client test!`).
+- **Blocked call**: `read_text_file` on `/tmp/pincullis-antigravity-p1/pincullis.yaml` returned `BLOCKED read_text_file: path "/tmp/pincullis-antigravity-p1/pincullis.yaml" matches rule servers.filesystem.tools.read_text_file.path.protected`.
+- **Audit log**: `/tmp/pincullis-antigravity-p1/pincullis.audit.jsonl` recorded both decisions (`2026-12-27T14:16:15.634Z` `allow` under `servers.filesystem.tools.read_text_file`; `2026-12-27T14:16:16.579Z` `block` under `servers.filesystem.tools.read_text_file.path.protected`).
+
 `pincullis learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
 
 ## Manifest
