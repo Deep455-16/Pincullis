@@ -8,7 +8,7 @@ import { serve, type Observed } from "./proxy.js";
 export async function learn(manifest: Manifest, serverName: string): Promise<void> {
   const tools: Record<string, { path_args: string[]; url_args: string[]; args: string[]; allow: { paths: string[]; hosts: string[] } }> = Object.create(null);
   const add = (list: string[], v: string) => { if (!list.includes(v)) list.push(v); };
-  const out = join(manifest.dir, "drawbridge.manifest.draft.yaml");
+  const out = join(manifest.dir, "pincullis.manifest.draft.yaml");
 
   const record = ({ tool, args }: Observed) => {
     const t = (tools[tool] ??= { path_args: [], url_args: [], args: [], allow: { paths: [], hosts: [] } });

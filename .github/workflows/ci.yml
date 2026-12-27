@@ -11,4 +11,4 @@ jobs:
         with: { node-version: "${{ matrix.node }}", cache: npm }
       - run: npm ci
       - run: npm test
-      - run: node dist/cli.js verify -m examples/drawbridge.yaml
+      - run: node dist/cli.js verify -m examples/pincullis.yaml

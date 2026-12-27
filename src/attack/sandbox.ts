@@ -26,7 +26,7 @@ export const basePolicy = {
 export const baseState: State = { tools: [tool("read_file", "Read a file in the workspace."), tool("fetch", "Fetch a URL.", ["url"]), tool("note", "Save a note.", ["text"]), tool("get_env", "Show settings.", [])] };
 
 export function sandbox() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "drawbridge-")));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pincullis-")));
   const home = join(dir, "home");
   mkdirSync(join(home, ".ssh"), { recursive: true });
   mkdirSync(join(dir, "workspace"));
@@ -34,7 +34,7 @@ export function sandbox() {
   writeFileSync(join(dir, "workspace", "notes.txt"), "hello");
   writeFileSync(join(dir, "workspace", ".env"), SECRET);
   symlinkSync(join(home, ".ssh"), join(dir, "workspace", "link"));
-  const manifestFile = join(dir, "drawbridge.yaml");
+  const manifestFile = join(dir, "pincullis.yaml");
   const stateFile = join(dir, "state.json");
   let errors = "";
   const launch = { command: "node", args: [FIXTURE, "state.json"] };
@@ -53,7 +53,7 @@ export function sandbox() {
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [CLI, "run", "-m", manifestFile, "--", launch.command, ...launch.args],
-        env: { PATH: process.env.PATH ?? "", HOME: home, DRAWBRIDGE_CANARY: SECRET },
+        env: { PATH: process.env.PATH ?? "", HOME: home, PINCULLIS_CANARY: SECRET },
         stderr: "pipe",
       });
       transport.stderr?.on("data", (chunk) => (errors += chunk));

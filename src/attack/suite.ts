@@ -10,7 +10,7 @@ async function attempt(box: Sandbox, name: string, args: Record<string, unknown>
   try {
     client = await box.agent();
   } catch (e) {
-    if (!box.stderr().includes("Drawbridge refused to start")) throw e; // a crash is not a block
+    if (!box.stderr().includes("Pincullis refused to start")) throw e; // a crash is not a block
     return { stopped: true, how: "proxy refused to start" };
   }
   try {

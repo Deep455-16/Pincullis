@@ -60,7 +60,7 @@ class ExactEnvTransport implements Transport {
 }
 
 export async function connect(config: ServerConfig, cwd: string): Promise<Client> {
-  const client = new Client({ name: "drawbridge", version: "0.1.0" });
+  const client = new Client({ name: "pincullis", version: "0.1.0" });
   await client.connect(new ExactEnvTransport(config, cwd), { timeout: 30_000 });
   return client;
 }

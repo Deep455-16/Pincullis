@@ -31,8 +31,8 @@ export function realPathOf(path: string): string {
   return dirname(path) === path ? path : join(realPathOf(dirname(path)), basename(path));
 }
 
-const PROTECTED_DIRS = new Set([".drawbridge", ".drawbridge-backups"]);
-const CONTROL_FILES = ["drawbridge.yaml", "drawbridge.yml", "drawbridge.manifest.draft.yaml", "drawbridge.lock.json", "drawbridge.lock.json.sig", "drawbridge.audit.jsonl"];
+const PROTECTED_DIRS = new Set([".pincullis", ".pincullis-backups"]);
+const CONTROL_FILES = ["pincullis.yaml", "pincullis.yml", "pincullis.manifest.draft.yaml", "pincullis.lock.json", "pincullis.lock.json.sig", "pincullis.audit.jsonl"];
 
 function isSameOrAncestor(ancestor: string, descendant: string): boolean {
   const a = ancestor.replace(/\/+$/, "").toLowerCase();
@@ -43,9 +43,9 @@ function isSameOrAncestor(ancestor: string, descendant: string): boolean {
 function isProtectedFileName(name: string): boolean {
   const lower = name.toLowerCase();
   if (CONTROL_FILES.includes(lower) || lower.endsWith(".audit.jsonl")) return true;
-  if (/\.drawbridge\.(bak|backup|orig)(\..+)?$/.test(lower)) return true;
-  if (lower.includes(".drawbridge-backup")) return true;
-  return /^(drawbridge|mcp_config|claude_desktop_config|mcp|config|settings)(\.[a-z0-9_-]+)*\.(bak|backup|orig)(\..+)?$/.test(lower);
+  if (/\.pincullis\.(bak|backup|orig)(\..+)?$/.test(lower)) return true;
+  if (lower.includes(".pincullis-backup")) return true;
+  return /^(pincullis|mcp_config|claude_desktop_config|mcp|config|settings)(\.[a-z0-9_-]+)*\.(bak|backup|orig)(\..+)?$/.test(lower);
 }
 
 function hasProtectedEntry(dir: string, exactFilesLower: Set<string>, depth = 0, budget = { left: 200 }): boolean {
@@ -80,7 +80,7 @@ function checkPath(value: string, policy: ToolPolicy, rule: string, base: string
   const protectedAncestors = [lexicalBase, normRealBase];
   const exactFilesLower = new Set<string>();
   for (const dir of [lexicalBase, normRealBase]) {
-    for (const name of ["drawbridge.yaml", "drawbridge.lock.json", "drawbridge.audit.jsonl"]) {
+    for (const name of ["pincullis.yaml", "pincullis.lock.json", "pincullis.audit.jsonl"]) {
       exactFilesLower.add(`${dir.replace(/\/+$/, "")}/${name}`);
     }
   }
@@ -95,7 +95,7 @@ function checkPath(value: string, policy: ToolPolicy, rule: string, base: string
       protectedAncestors.push(dirname(rp).split(sep).join("/"));
     } catch { /* keep lexical protected entry */ }
   }
-  const protectedBlock = () => blocked("path.protected", "none; Drawbridge control files, logs and backups cannot be accessed by tools");
+  const protectedBlock = () => blocked("path.protected", "none; Pincullis control files, logs and backups cannot be accessed by tools");
   for (const f of forms) {
     if (exactFilesLower.has(f.toLowerCase())) return protectedBlock();
     if (isProtectedFileName(basename(f)) || f.split("/").some((seg) => PROTECTED_DIRS.has(seg.toLowerCase()))) return protectedBlock();

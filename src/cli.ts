@@ -10,13 +10,13 @@ import { loadManifest, type Manifest } from "./manifest.js";
 import { launchHash } from "./pin.js";
 import { serve } from "./proxy.js";
 
-const program = new Command("drawbridge").description("A fail-closed gate for MCP servers").version("0.1.0");
+const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
 const command = (name: string, description: string) =>
-  program.command(name).description(description).option("-m, --manifest <file>", "manifest file", "drawbridge.yaml");
+  program.command(name).description(description).option("-m, --manifest <file>", "manifest file", "pincullis.yaml");
 
 function serverFor(manifest: Manifest, [cmd, ...args]: string[]): string {
   const found = Object.entries(manifest.servers).find(([, s]) => launchHash(s.command, s.args) === launchHash(cmd, args));
-  if (!found) throw new Error(`BLOCKED ${cmd}: launch matches rule default-deny. To allow: add this command and args under servers, then run \`drawbridge lock\`.`);
+  if (!found) throw new Error(`BLOCKED ${cmd}: launch matches rule default-deny. To allow: add this command and args under servers, then run \`pincullis lock\`.`);
   return found[0];
 }
 

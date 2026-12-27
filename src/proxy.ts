@@ -12,7 +12,7 @@ import { connect, listTools } from "./upstream.js";
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
 const relock = (p: Problem): Block => ({
   rule: p.rule, what: p.message.split("\n")[0],
-  fix: p.rule.startsWith("name.") ? "rename or remove the conflicting tool" : "review `drawbridge verify`, then run `drawbridge lock`",
+  fix: p.rule.startsWith("name.") ? "rename or remove the conflicting tool" : "review `pincullis verify`, then run `pincullis lock`",
 });
 
 export interface Observed { tool: string; args: Record<string, unknown> }
@@ -21,12 +21,12 @@ export interface Observed { tool: string; args: Record<string, unknown> }
 export async function serve(manifest: Manifest, serverName: string, observe?: (call: Observed) => void): Promise<void> {
   const config = manifest.servers[serverName];
   const lock = readLock(manifest);
-  const auditFile = join(manifest.dir, "drawbridge.audit.jsonl");
+  const auditFile = join(manifest.dir, "pincullis.audit.jsonl");
   const audit = (tool: string, decision: "allow" | "block" | "observe", rule: string, reason: string) =>
     appendFileSync(auditFile, JSON.stringify({ timestamp: new Date().toISOString(), server: serverName, tool, decision, rule, reason }) + "\n");
   const refuse = (problems: Problem[]) => {
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);
-    throw new Error("Drawbridge refused to start:\n" + problems.map((p) => `${message(p.tool, relock(p))}\n${p.message}`).join("\n"));
+    throw new Error("Pincullis refused to start:\n" + problems.map((p) => `${message(p.tool, relock(p))}\n${p.message}`).join("\n"));
   };
 
   const launch = launchProblem(lock, serverName, config);
@@ -35,7 +35,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   const startProblems = checkAll(lock, serverName, await listTools(upstream));
   if (startProblems.length) { await upstream.close(); refuse(startProblems); }
 
-  const proxy = new Server({ name: "drawbridge", version: "0.1.0" }, { capabilities: { tools: { listChanged: true } } });
+  const proxy = new Server({ name: "pincullis", version: "0.1.0" }, { capabilities: { tools: { listChanged: true } } });
 
   // Definitions are fetched again on every list and call, so nothing stale is ever trusted.
   proxy.setRequestHandler(ListToolsRequestSchema, async () => {

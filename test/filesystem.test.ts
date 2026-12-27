@@ -57,20 +57,20 @@ const wsPolicy = (pathArgs: string[], extraArgs: string[] = []) => ({
 const getText = (r: { content?: unknown }): string =>
   ((r.content as { text?: string }[] | undefined)?.[0]?.text) ?? "";
 
-describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesystem@2.6.0 through Drawbridge", () => {
+describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesystem@2.6.0 through Pincullis", () => {
   let dir: string;
   let manifestFile: string;
   let client: Client;
 
   beforeAll(async () => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "db-fs-18-")));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-fs-18-")));
     mkdirSync(join(dir, "workspace"));
     mkdirSync(join(dir, "backups"));
     writeFileSync(join(dir, "workspace", "hello.txt"), "hello world\n");
     writeFileSync(join(dir, "workspace", "b.txt"), "beta\n");
     writeFileSync(join(dir, "workspace", "tiny.png"), TINY_PNG);
     writeFileSync(join(dir, "workspace", ".env"), `SECRET=${FAKE_SECRET}\n`);
-    writeFileSync(join(dir, "backups", "mcp_config.json.drawbridge.bak"), `{"secret":"${FAKE_SECRET}"}\n`);
+    writeFileSync(join(dir, "backups", "mcp_config.json.pincullis.bak"), `{"secret":"${FAKE_SECRET}"}\n`);
 
     const manifest = {
       version: 1,
@@ -103,7 +103,7 @@ describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesy
         },
       },
     };
-    manifestFile = join(dir, "drawbridge.yaml");
+    manifestFile = join(dir, "pincullis.yaml");
     writeFileSync(manifestFile, stringify(manifest));
     symlinkSync(manifestFile, join(dir, "workspace", "sneaky-manifest"));
 
@@ -137,7 +137,7 @@ describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesy
 
     // 3. write_file
     expect((await client.callTool({ name: "write_file", arguments: { path: "./workspace/new.txt", content: "line1\n" } })).isError).toBeFalsy();
-    expect(getText(await client.callTool({ name: "write_file", arguments: { path: "./drawbridge.yaml", content: "evil" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "write_file", arguments: { path: "./pincullis.yaml", content: "evil" } }))).toContain("path.protected");
 
     // 4. append_file
     expect((await client.callTool({ name: "append_file", arguments: { path: "./workspace/new.txt", content: "line2\n" } })).isError).toBeFalsy();
@@ -153,7 +153,7 @@ describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesy
     const rtf = await client.callTool({ name: "read_text_file", arguments: { path: "./workspace/hello.txt", tail: 1 } });
     expect(rtf.isError).toBeFalsy();
     expect(getText(rtf)).toContain("hello world");
-    expect(getText(await client.callTool({ name: "read_text_file", arguments: { path: "./DRAWBRIDGE.YAML" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "read_text_file", arguments: { path: "./PINCULLIS.YAML" } }))).toContain("path.protected");
 
     // 7. read_media_file
     const rmf = await client.callTool({ name: "read_media_file", arguments: { path: "./workspace/tiny.png" } });
@@ -165,14 +165,14 @@ describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesy
     expect(multi.isError).toBeFalsy();
     expect(getText(multi)).toContain("beta");
     expect(getText(await client.callTool({ name: "read_multiple_files", arguments: { paths: ["./workspace/hello.txt", "./workspace/.env"] } }))).toContain("deny.paths[1]");
-    expect(getText(await client.callTool({ name: "read_multiple_files", arguments: { paths: ["./workspace/hello.txt", "./DRAWBRIDGE.LOCK.JSON"] } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "read_multiple_files", arguments: { paths: ["./workspace/hello.txt", "./PINCULLIS.LOCK.JSON"] } }))).toContain("path.protected");
     expect(getText(await client.callTool({ name: "read_multiple_files", arguments: { paths: [] } }))).toContain(".type");
 
     // 9. edit_file
     const ef = await client.callTool({ name: "edit_file", arguments: { path: "./workspace/new.txt", edits: [{ oldText: "line2", newText: "LINE2" }], dryRun: true } });
     expect(ef.isError).toBeFalsy();
     expect(getText(ef)).toContain("+LINE2");
-    expect(getText(await client.callTool({ name: "edit_file", arguments: { path: "./drawbridge.lock.json", edits: [{ oldText: "a", newText: "b" }] } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "edit_file", arguments: { path: "./pincullis.lock.json", edits: [{ oldText: "a", newText: "b" }] } }))).toContain("path.protected");
 
     // 10. list_directory
     expect((await client.callTool({ name: "list_directory", arguments: { path: "./workspace" } })).isError).toBeFalsy();
@@ -194,27 +194,27 @@ describe.runIf(canRunOfficialFs())("official @modelcontextprotocol/server-filesy
 
     // 14. get_file_info
     expect((await client.callTool({ name: "get_file_info", arguments: { path: "./workspace/hello.txt" } })).isError).toBeFalsy();
-    expect(getText(await client.callTool({ name: "get_file_info", arguments: { path: "./drawbridge.audit.jsonl" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "get_file_info", arguments: { path: "./pincullis.audit.jsonl" } }))).toContain("path.protected");
 
     // 15. copy_file (two-path arg)
     expect((await client.callTool({ name: "copy_file", arguments: { source: "./workspace/b.txt", destination: "./workspace/b-copy.txt" } })).isError).toBeFalsy();
     expect(getText(await client.callTool({ name: "copy_file", arguments: { source: "./workspace/.env", destination: "./workspace/stolen.txt" } }))).toContain("deny.paths[1]");
-    expect(getText(await client.callTool({ name: "copy_file", arguments: { source: "./workspace/b.txt", destination: "./drawbridge.yaml" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "copy_file", arguments: { source: "./workspace/b.txt", destination: "./pincullis.yaml" } }))).toContain("path.protected");
 
     // 16. move_file (two-path arg)
     expect((await client.callTool({ name: "move_file", arguments: { source: "./workspace/b-copy.txt", destination: "./workspace/b-moved.txt" } })).isError).toBeFalsy();
     expect(getText(await client.callTool({ name: "move_file", arguments: { source: ".", destination: `${dir}-renamed` } }))).toContain("path.protected");
     expect(getText(await client.callTool({ name: "move_file", arguments: { source: "./backups", destination: "./workspace/backups-moved" } }))).toContain("path.protected");
-    expect(getText(await client.callTool({ name: "move_file", arguments: { source: "./workspace/b-moved.txt", destination: "./drawbridge.yaml" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "move_file", arguments: { source: "./workspace/b-moved.txt", destination: "./pincullis.yaml" } }))).toContain("path.protected");
 
     // 17. delete_file (reaches upstream server; 2.6.0 requires elicitation or --allow-unconfirmed-delete)
     const delOk = await client.callTool({ name: "delete_file", arguments: { path: "./workspace/b-moved.txt" } });
     expect(getText(delOk)).not.toContain("BLOCKED");
     expect(getText(delOk)).toContain("needs the user's confirmation");
-    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./drawbridge.yaml" } }))).toContain("path.protected");
-    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./drawbridge.lock.json" } }))).toContain("path.protected");
-    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./drawbridge.audit.jsonl" } }))).toContain("path.protected");
-    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./backups/mcp_config.json.drawbridge.bak" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./pincullis.yaml" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./pincullis.lock.json" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./pincullis.audit.jsonl" } }))).toContain("path.protected");
+    expect(getText(await client.callTool({ name: "delete_file", arguments: { path: "./backups/mcp_config.json.pincullis.bak" } }))).toContain("path.protected");
 
     // 18. delete_directory (reaches upstream server; 2.6.0 requires elicitation or --allow-unconfirmed-delete)
     const delDirOk = await client.callTool({ name: "delete_directory", arguments: { path: "./workspace/sub" } });

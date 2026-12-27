@@ -36,7 +36,7 @@ export async function demo() {
     await agent.close();
     console.log("proxy started (unexpected)");
   } catch {
-    console.log("Drawbridge refused to start the server.");
+    console.log("Pincullis refused to start the server.");
   }
 
   say("5. Attack suite");

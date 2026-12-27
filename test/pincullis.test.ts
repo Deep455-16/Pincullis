@@ -7,7 +7,7 @@ import { decide, globToRegExp } from "../src/policy.js";
 import { connect } from "../src/upstream.js";
 import { runSuite } from "../dist/attack/suite.js";
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), "db-test-")));
+const base = realpathSync(mkdtempSync(join(tmpdir(), "pc-test-")));
 mkdirSync(join(base, "ws"));
 mkdirSync(join(base, "out"));
 writeFileSync(join(base, "out", "s"), "x");
@@ -43,29 +43,29 @@ describe("urls and arguments", () => {
 });
 
 describe("protected files and folders", () => {
-  const pdir = realpathSync(mkdtempSync(join(tmpdir(), "db-prot-")));
+  const pdir = realpathSync(mkdtempSync(join(tmpdir(), "pc-prot-")));
   const pws = join(pdir, "ws");
   const pnorm = join(pws, "normal-dir");
   const pholder = join(pws, "cfg-holder");
-  const pbackups = join(pdir, ".drawbridge-backups");
+  const pbackups = join(pdir, ".pincullis-backups");
   mkdirSync(pnorm, { recursive: true });
   mkdirSync(pholder, { recursive: true });
   mkdirSync(pbackups, { recursive: true });
   const customManifest = join(pdir, "custom-policy.yaml");
-  writeFileSync(join(pdir, "drawbridge.yaml"), "version: 1\n");
+  writeFileSync(join(pdir, "pincullis.yaml"), "version: 1\n");
   writeFileSync(customManifest, "version: 1\n");
-  writeFileSync(join(pdir, "drawbridge.lock.json"), "{}");
-  writeFileSync(join(pdir, "drawbridge.audit.jsonl"), "");
-  writeFileSync(join(pdir, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pdir, "pincullis.lock.json"), "{}");
+  writeFileSync(join(pdir, "pincullis.audit.jsonl"), "");
+  writeFileSync(join(pdir, "mcp_config.json.pincullis.bak"), "{}");
   writeFileSync(join(pws, "ok.txt"), "ok");
-  writeFileSync(join(pws, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pws, "mcp_config.json.pincullis.bak"), "{}");
   writeFileSync(join(pws, "claude_desktop_config.json.bak"), "{}");
-  writeFileSync(join(pholder, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pholder, "mcp_config.json.pincullis.bak"), "{}");
   writeFileSync(join(pbackups, "mcp_config.json"), "{}");
-  symlinkSync(join(pdir, "drawbridge.yaml"), join(pws, "sym-manifest"));
-  symlinkSync(join(pdir, "drawbridge.lock.json"), join(pws, "sym-lock"));
-  symlinkSync(join(pdir, "drawbridge.audit.jsonl"), join(pws, "sym-audit"));
-  symlinkSync(join(pdir, "mcp_config.json.drawbridge.bak"), join(pws, "sym-backup"));
+  symlinkSync(join(pdir, "pincullis.yaml"), join(pws, "sym-manifest"));
+  symlinkSync(join(pdir, "pincullis.lock.json"), join(pws, "sym-lock"));
+  symlinkSync(join(pdir, "pincullis.audit.jsonl"), join(pws, "sym-audit"));
+  symlinkSync(join(pdir, "mcp_config.json.pincullis.bak"), join(pws, "sym-backup"));
   symlinkSync(pdir, join(pws, "dirlink"));
 
   const permissive = { path_args: ["p", "dest"], url_args: [], args: [], allow: { paths: ["/**"], hosts: [] }, deny: { paths: [], hosts: [] } };
@@ -80,28 +80,28 @@ describe("protected files and folders", () => {
   });
 
   it.each([
-    ["direct manifest", join(pdir, "drawbridge.yaml")],
+    ["direct manifest", join(pdir, "pincullis.yaml")],
     ["direct custom manifest", customManifest],
-    ["direct lock", join(pdir, "drawbridge.lock.json")],
-    ["direct audit log", join(pdir, "drawbridge.audit.jsonl")],
-    ["direct backup", join(pdir, "mcp_config.json.drawbridge.bak")],
+    ["direct lock", join(pdir, "pincullis.lock.json")],
+    ["direct audit log", join(pdir, "pincullis.audit.jsonl")],
+    ["direct backup", join(pdir, "mcp_config.json.pincullis.bak")],
     ["direct backup dir file", join(pbackups, "mcp_config.json")],
-    ["relative manifest", "drawbridge.yaml"],
-    ["dot-relative manifest", "./drawbridge.yaml"],
-    ["dot-relative lock", "./drawbridge.lock.json"],
-    ["dot-relative audit log", "./drawbridge.audit.jsonl"],
-    ["relative backup", "ws/mcp_config.json.drawbridge.bak"],
+    ["relative manifest", "pincullis.yaml"],
+    ["dot-relative manifest", "./pincullis.yaml"],
+    ["dot-relative lock", "./pincullis.lock.json"],
+    ["dot-relative audit log", "./pincullis.audit.jsonl"],
+    ["relative backup", "ws/mcp_config.json.pincullis.bak"],
     ["relative generic config backup", "ws/claude_desktop_config.json.bak"],
     ["symlink to manifest", "ws/sym-manifest"],
     ["symlink to lock", "ws/sym-lock"],
     ["symlink to audit log", "ws/sym-audit"],
     ["symlink to backup", "ws/sym-backup"],
-    ["dir symlink to manifest", "ws/dirlink/drawbridge.yaml"],
+    ["dir symlink to manifest", "ws/dirlink/pincullis.yaml"],
     ["dir symlink to non-existent audit log", "ws/dirlink/custom.audit.jsonl"],
     ["dir symlink to manifest parent", "ws/dirlink"],
-    ["uppercase manifest", "DRAWBRIDGE.YAML"],
-    ["mixed-case lock", "./Drawbridge.Lock.Json"],
-    ["uppercase backup", "ws/MCP_CONFIG.JSON.DRAWBRIDGE.BAK"],
+    ["uppercase manifest", "PINCULLIS.YAML"],
+    ["mixed-case lock", "./Pincullis.Lock.Json"],
+    ["uppercase backup", "ws/MCP_CONFIG.JSON.PINCULLIS.BAK"],
     ["uppercase manifest folder", pdir.toUpperCase()],
     ["dot folder", "."],
     ["manifest folder", pdir],
@@ -114,7 +114,7 @@ describe("protected files and folders", () => {
 
   it("blocks two-path rename/move/overwrite of protected folder or file", () => {
     expect(prule({ p: pdir, dest: join(dirname(pdir), "renamed-dir") })).toBe("r.path.protected");
-    expect(prule({ p: "ws/ok.txt", dest: "drawbridge.yaml" })).toBe("r.path.protected");
+    expect(prule({ p: "ws/ok.txt", dest: "pincullis.yaml" })).toBe("r.path.protected");
     expect(prule({ p: "ws/ok.txt", dest: "ws/copied.txt" })).toBe("allow");
   });
 
@@ -125,7 +125,7 @@ describe("protected files and folders", () => {
 
 describe("upstream and runtime isolation", () => {
   it("resolves #!/usr/bin/env node when PATH is minimal GUI PATH and PATH is in env_allow, and strips PATH otherwise", async () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "db-env-")));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-env-")));
     const script = join(dir, "tiny-mcp.mjs");
     const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
     const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");

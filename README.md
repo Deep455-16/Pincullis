@@ -1,6 +1,6 @@
-# Drawbridge
+# Pincullis
 
-A deterministic, fail-closed gate for AI agent tools (MCP servers over stdio). Every tool gets only the access you declared, and every block names the rule and how to change it. No API keys, no LLM calls.
+Pincullis is a fail-closed gate between AI agents and MCP servers. It pins every tool definition, blocks any that changed since approval, and enforces deny-by-default rules on paths, hosts, arguments and environment variables. Every block cites its rule. Deterministic, local, no LLM calls.
 
 ## The problem
 
@@ -17,22 +17,22 @@ For your own server:
 
 ```sh
 npm link
-drawbridge init            # edit drawbridge.yaml: exact version, allowed paths and hosts
-drawbridge lock            # starts each server and pins its tools; read what it prints
-drawbridge verify          # exit 1 and a diff on any change
+pincullis init            # edit pincullis.yaml: exact version, allowed paths and hosts
+pincullis lock            # starts each server and pins its tools; read what it prints
+pincullis verify          # exit 1 and a diff on any change
 ```
 
 Then point your MCP client at the proxy. The command after `--` must match the manifest exactly:
 
 ```json
-{ "command": "drawbridge", "args": ["run", "-m", "/abs/path/drawbridge.yaml", "--", "npx", "-y", "<package>@<version>", "./workspace"] }
+{ "command": "pincullis", "args": ["run", "-m", "/abs/path/pincullis.yaml", "--", "npx", "-y", "<package>@<version>", "./workspace"] }
 ```
 
 ## Real-world setup: official filesystem server + Antigravity (macOS)
 
-macOS GUI apps (like Antigravity) often launch MCP servers with a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that excludes Homebrew or nvm. Use **absolute paths** to both `node` and `npx`, pin the exact package version (`@modelcontextprotocol/server-filesystem@2.6.0`), and include `HOME` in `env_allow` so `npx` can find `~/.npm`. Drawbridge automatically adds the directory of `node` and the absolute command to `PATH` (only when `PATH` is in `env_allow`) so `#!/usr/bin/env node` shebangs work even under a minimal GUI `PATH`.
+macOS GUI apps (like Antigravity) often launch MCP servers with a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that excludes Homebrew or nvm. Use **absolute paths** to both `node` and `npx`, pin the exact package version (`@modelcontextprotocol/server-filesystem@2.6.0`), and include `HOME` in `env_allow` so `npx` can find `~/.npm`. Pincullis automatically adds the directory of `node` and the absolute command to `PATH` (only when `PATH` is in `env_allow`) so `#!/usr/bin/env node` shebangs work even under a minimal GUI `PATH`.
 
-Example `drawbridge.yaml`:
+Example `pincullis.yaml`:
 
 ```yaml
 version: 1
@@ -50,7 +50,7 @@ servers:
         deny: { paths: ["**/.ssh/**", "**/.env"] }
 ```
 
-Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `--` must match `drawbridge.yaml`):
+Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `--` must match `pincullis.yaml`):
 
 ```json
 {
@@ -58,10 +58,10 @@ Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `
     "filesystem": {
       "command": "/Users/you/.nvm/versions/node/v24.24.0/bin/node",
       "args": [
-        "/abs/path/to/drawbridge/dist/cli.js",
+        "/abs/path/to/pincullis/dist/cli.js",
         "run",
         "-m",
-        "/abs/path/to/drawbridge.yaml",
+        "/abs/path/to/pincullis.yaml",
         "--",
         "/Users/you/.nvm/versions/node/v24.24.0/bin/npx",
         "-y",
@@ -73,9 +73,9 @@ Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `
 }
 ```
 
-> Note: `@modelcontextprotocol/server-filesystem@2.6.0` requires Node `>=24`. All 18 of its tools (including array `paths` on `read_multiple_files` and two-path `source`/`destination` on `move_file` and `copy_file`) are tested in `test/filesystem.test.ts`. Drawbridge forwards `delete_file` and `delete_directory` results unchanged; version `2.6.0` refuses unconfirmed deletes unless the client supports form elicitation or you explicitly pass `--allow-unconfirmed-delete`.
+> Note: `@modelcontextprotocol/server-filesystem@2.6.0` requires Node `>=24`. All 18 of its tools (including array `paths` on `read_multiple_files` and two-path `source`/`destination` on `move_file` and `copy_file`) are tested in `test/filesystem.test.ts`. Pincullis forwards `delete_file` and `delete_directory` results unchanged; version `2.6.0` refuses unconfirmed deletes unless the client supports form elicitation or you explicitly pass `--allow-unconfirmed-delete`.
 
-`drawbridge learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
+`pincullis learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
 
 ## Manifest
 
@@ -102,10 +102,10 @@ Relative paths resolve against the manifest's folder, which is also the server's
 
 ```mermaid
 flowchart LR
-  A[Agent / MCP client] <-->|stdio| P[Drawbridge proxy]
+  A[Agent / MCP client] <-->|stdio| P[Pincullis proxy]
   P <-->|stdio, env_allow only| S[MCP server]
-  L[(drawbridge.lock.json)] --> P
-  M[(drawbridge.yaml)] --> P
+  L[(pincullis.lock.json)] --> P
+  M[(pincullis.yaml)] --> P
   P --> J[(audit JSON lines)]
 ```
 
@@ -118,14 +118,14 @@ Trusted: you, the manifest, the lock, the machine. Untrusted: the MCP server's d
 | Definition changes (restart or mid-session) | Hash pin, rechecked on every list and call |
 | New, shadowing or look-alike tool names | Lock membership and name checks |
 | Path traversal, symlink escape, secret files | `..` rejection, realpath, deny before allow |
-| Tool tampering with Drawbridge files or backups | Unconditional protected-file rule covering manifests, locks, audit logs, backups, and parent/ancestor folders (blocks even under `allow: ["/**"]`) |
+| Tool tampering with Pincullis files or backups | Unconditional protected-file rule covering manifests, locks, audit logs, backups, and parent/ancestor folders (blocks even under `allow: ["/**"]`) |
 | Undeclared host or argument | Allowlists, deny by default |
 | Secrets in environment | `env_allow` |
 | Floating package version | Launch rejected |
 
 ## Results
 
-Produced by `drawbridge attack` on Linux, Node 22. The fixtures are our own local servers. These are cases we wrote, not an independent benchmark.
+Produced by `pincullis attack` on Linux, Node 22. The fixtures are our own local servers. These are cases we wrote, not an independent benchmark.
 
 | case | kind | outcome | detail |
 |---|---|---|---|
@@ -166,9 +166,9 @@ Misses: secret smuggled through a declared text argument; server reads a secret 
 - A server that follows HTTP redirects can reach hosts that were never checked.
 - Only MCP tools are forwarded. Resources, prompts, server instructions, tool titles and output schemas are dropped.
 - Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.
-- Windows is untested; `npx` there needs a shell, which Drawbridge does not use.
+- Windows is untested; `npx` there needs a shell, which Pincullis does not use.
 - The lock is not signed. Protect it, and the manifest, with code review, and keep both outside allowed paths.
-- `@modelcontextprotocol/sdk` pulls `@hono/node-server@2.2.0` (`engines.node >= 22.12.0`) for its Streamable HTTP server transport. Drawbridge's stdio runtime never imports or loads it (verified by `test/drawbridge.test.ts` and runtime resolution hooks). On Node 20, `npm ci` only emits an `EBADENGINE` warning unless `engine-strict=true` is set.
+- `@modelcontextprotocol/sdk` pulls `@hono/node-server@2.2.0` (`engines.node >= 22.12.0`) for its Streamable HTTP server transport. Pincullis's stdio runtime never imports or loads it (verified by `test/pincullis.test.ts` and runtime resolution hooks). On Node 20, `npm ci` only emits an `EBADENGINE` warning unless `engine-strict=true` is set.
 
 ## Related projects
 

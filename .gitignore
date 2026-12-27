@@ -2,7 +2,7 @@ node_modules/
 dist/
 *.audit.jsonl
 *.draft.yaml
-*.drawbridge.bak
-*.drawbridge.bak.*
-.drawbridge-backups/
+*.pincullis.bak
+*.pincullis.bak.*
+.pincullis-backups/
 .DS_Store

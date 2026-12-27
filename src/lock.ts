@@ -19,7 +19,7 @@ export type Lock = z.infer<typeof lockSchema>;
 export type LockedServer = Lock["servers"][string];
 export interface Problem { rule: string; tool: string; message: string }
 
-export const lockPath = (m: Manifest) => join(m.dir, "drawbridge.lock.json");
+export const lockPath = (m: Manifest) => join(m.dir, "pincullis.lock.json");
 export const readLock = (m: Manifest): Lock => lockSchema.parse(JSON.parse(readFileSync(lockPath(m), "utf8")));
 const printable = (s: string) => s.replace(/[^\x20-\x7e]/g, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
