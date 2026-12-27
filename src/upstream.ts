@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { delimiter, dirname, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -20,6 +21,15 @@ class ExactEnvTransport implements Transport {
     for (const key of this.config.env_allow) {
       const value = process.env[key];
       if (value !== undefined) env[key] = value;
+    }
+    if (this.config.env_allow.includes("PATH")) {
+      const parts: string[] = [];
+      if (this.config.command.includes("/") || this.config.command.includes("\\")) {
+        parts.push(dirname(resolve(this.cwd, this.config.command)));
+      }
+      parts.push(dirname(process.execPath));
+      parts.push(...(process.env.PATH ?? "").split(delimiter).filter(Boolean));
+      env.PATH = [...new Set(parts)].join(delimiter);
     }
     return new Promise((ready, fail) => {
       const child = spawn(this.config.command, this.config.args, { cwd: this.cwd, env, shell: false, stdio: ["pipe", "pipe", "inherit"] });
@@ -51,7 +61,7 @@ class ExactEnvTransport implements Transport {
 
 export async function connect(config: ServerConfig, cwd: string): Promise<Client> {
   const client = new Client({ name: "drawbridge", version: "0.1.0" });
-  await client.connect(new ExactEnvTransport(config, cwd), { timeout: 15_000 });
+  await client.connect(new ExactEnvTransport(config, cwd), { timeout: 30_000 });
   return client;
 }
 

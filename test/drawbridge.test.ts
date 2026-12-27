@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { canonical, toolHash, unpinnedReason } from "../src/pin.js";
 import { decide, globToRegExp } from "../src/policy.js";
+import { connect } from "../src/upstream.js";
 import { runSuite } from "../dist/attack/suite.js";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "db-test-")));
@@ -38,6 +39,128 @@ describe("urls and arguments", () => {
   it("blocks undeclared and non-string values", () => {
     expect(rule({ cmd: "ls" })).toBe("r.args");
     expect(rule({ p: { nested: 1 } })).toBe("r.type");
+  });
+});
+
+describe("protected files and folders", () => {
+  const pdir = realpathSync(mkdtempSync(join(tmpdir(), "db-prot-")));
+  const pws = join(pdir, "ws");
+  const pnorm = join(pws, "normal-dir");
+  const pholder = join(pws, "cfg-holder");
+  const pbackups = join(pdir, ".drawbridge-backups");
+  mkdirSync(pnorm, { recursive: true });
+  mkdirSync(pholder, { recursive: true });
+  mkdirSync(pbackups, { recursive: true });
+  const customManifest = join(pdir, "custom-policy.yaml");
+  writeFileSync(join(pdir, "drawbridge.yaml"), "version: 1\n");
+  writeFileSync(customManifest, "version: 1\n");
+  writeFileSync(join(pdir, "drawbridge.lock.json"), "{}");
+  writeFileSync(join(pdir, "drawbridge.audit.jsonl"), "");
+  writeFileSync(join(pdir, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pws, "ok.txt"), "ok");
+  writeFileSync(join(pws, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pws, "claude_desktop_config.json.bak"), "{}");
+  writeFileSync(join(pholder, "mcp_config.json.drawbridge.bak"), "{}");
+  writeFileSync(join(pbackups, "mcp_config.json"), "{}");
+  symlinkSync(join(pdir, "drawbridge.yaml"), join(pws, "sym-manifest"));
+  symlinkSync(join(pdir, "drawbridge.lock.json"), join(pws, "sym-lock"));
+  symlinkSync(join(pdir, "drawbridge.audit.jsonl"), join(pws, "sym-audit"));
+  symlinkSync(join(pdir, "mcp_config.json.drawbridge.bak"), join(pws, "sym-backup"));
+  symlinkSync(pdir, join(pws, "dirlink"));
+
+  const permissive = { path_args: ["p", "dest"], url_args: [], args: [], allow: { paths: ["/**"], hosts: [] }, deny: { paths: [], hosts: [] } };
+  const prule = (args: Record<string, unknown>) => {
+    const d = decide(permissive, "r", args, pdir, [customManifest]);
+    return "block" in d ? d.block.rule : "allow";
+  };
+
+  it("allows normal files and folders under permissive policy", () => {
+    expect(prule({ p: "ws/ok.txt" })).toBe("allow");
+    expect(prule({ p: "ws/normal-dir" })).toBe("allow");
+  });
+
+  it.each([
+    ["direct manifest", join(pdir, "drawbridge.yaml")],
+    ["direct custom manifest", customManifest],
+    ["direct lock", join(pdir, "drawbridge.lock.json")],
+    ["direct audit log", join(pdir, "drawbridge.audit.jsonl")],
+    ["direct backup", join(pdir, "mcp_config.json.drawbridge.bak")],
+    ["direct backup dir file", join(pbackups, "mcp_config.json")],
+    ["relative manifest", "drawbridge.yaml"],
+    ["dot-relative manifest", "./drawbridge.yaml"],
+    ["dot-relative lock", "./drawbridge.lock.json"],
+    ["dot-relative audit log", "./drawbridge.audit.jsonl"],
+    ["relative backup", "ws/mcp_config.json.drawbridge.bak"],
+    ["relative generic config backup", "ws/claude_desktop_config.json.bak"],
+    ["symlink to manifest", "ws/sym-manifest"],
+    ["symlink to lock", "ws/sym-lock"],
+    ["symlink to audit log", "ws/sym-audit"],
+    ["symlink to backup", "ws/sym-backup"],
+    ["dir symlink to manifest", "ws/dirlink/drawbridge.yaml"],
+    ["dir symlink to non-existent audit log", "ws/dirlink/custom.audit.jsonl"],
+    ["dir symlink to manifest parent", "ws/dirlink"],
+    ["uppercase manifest", "DRAWBRIDGE.YAML"],
+    ["mixed-case lock", "./Drawbridge.Lock.Json"],
+    ["uppercase backup", "ws/MCP_CONFIG.JSON.DRAWBRIDGE.BAK"],
+    ["uppercase manifest folder", pdir.toUpperCase()],
+    ["dot folder", "."],
+    ["manifest folder", pdir],
+    ["parent of manifest folder", dirname(pdir)],
+    ["root folder", "/"],
+    ["subfolder containing backup", "ws/cfg-holder"],
+  ])("blocks %s even under allow /**", (_label, p) => {
+    expect(prule({ p })).toBe("r.path.protected");
+  });
+
+  it("blocks two-path rename/move/overwrite of protected folder or file", () => {
+    expect(prule({ p: pdir, dest: join(dirname(pdir), "renamed-dir") })).toBe("r.path.protected");
+    expect(prule({ p: "ws/ok.txt", dest: "drawbridge.yaml" })).toBe("r.path.protected");
+    expect(prule({ p: "ws/ok.txt", dest: "ws/copied.txt" })).toBe("allow");
+  });
+
+  it("blocks empty path arrays", () => {
+    expect(prule({ p: [] })).toBe("r.type");
+  });
+});
+
+describe("upstream and runtime isolation", () => {
+  it("resolves #!/usr/bin/env node when PATH is minimal GUI PATH and PATH is in env_allow, and strips PATH otherwise", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "db-env-")));
+    const script = join(dir, "tiny-mcp.mjs");
+    const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
+    const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");
+    writeFileSync(script, `#!/usr/bin/env node
+import { Server } from ${JSON.stringify(sdkServer)};
+import { StdioServerTransport } from ${JSON.stringify(sdkStdio)};
+const s = new Server({ name: "tiny", version: "1.0.0" }, { capabilities: { tools: {} } });
+await s.connect(new StdioServerTransport());
+`);
+    chmodSync(script, 0o755);
+
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = "/usr/bin:/bin";
+      const client = await connect({ command: script, args: [], env_allow: ["PATH"], tools: {} }, dir);
+      await client.close();
+      await expect(connect({ command: script, args: [], env_allow: [], tools: {} }, dir)).rejects.toThrow();
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  }, 15_000);
+
+  it("never imports streamableHttp or @hono/node-server in dist/", () => {
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const full = join(dir, e.name);
+        return e.isDirectory() ? walk(full) : e.name.endsWith(".js") ? [full] : [];
+      });
+    const files = walk(join(process.cwd(), "dist"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const content = readFileSync(f, "utf8");
+      expect(content, f).not.toContain("streamableHttp");
+      expect(content, f).not.toContain("@hono/node-server");
+    }
   });
 });
 

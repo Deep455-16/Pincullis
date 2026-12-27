@@ -2,4 +2,7 @@ node_modules/
 dist/
 *.audit.jsonl
 *.draft.yaml
+*.drawbridge.bak
+*.drawbridge.bak.*
+.drawbridge-backups/
 .DS_Store

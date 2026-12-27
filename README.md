@@ -28,6 +28,53 @@ Then point your MCP client at the proxy. The command after `--` must match the m
 { "command": "drawbridge", "args": ["run", "-m", "/abs/path/drawbridge.yaml", "--", "npx", "-y", "<package>@<version>", "./workspace"] }
 ```
 
+## Real-world setup: official filesystem server + Antigravity (macOS)
+
+macOS GUI apps (like Antigravity) often launch MCP servers with a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that excludes Homebrew or nvm. Use **absolute paths** to both `node` and `npx`, pin the exact package version (`@modelcontextprotocol/server-filesystem@2.6.0`), and include `HOME` in `env_allow` so `npx` can find `~/.npm`. Drawbridge automatically adds the directory of `node` and the absolute command to `PATH` (only when `PATH` is in `env_allow`) so `#!/usr/bin/env node` shebangs work even under a minimal GUI `PATH`.
+
+Example `drawbridge.yaml`:
+
+```yaml
+version: 1
+default: deny
+servers:
+  filesystem:
+    command: /Users/you/.nvm/versions/node/v24.24.0/bin/npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/path/to/workspace"]
+    env_allow: [PATH, HOME]
+    tools:
+      read_text_file:
+        path_args: [path]
+        args: [head, tail]
+        allow: { paths: ["/path/to/workspace/**"] }
+        deny: { paths: ["**/.ssh/**", "**/.env"] }
+```
+
+Example `~/.gemini/config/mcp_config.json` entry (exact command and args after `--` must match `drawbridge.yaml`):
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "/Users/you/.nvm/versions/node/v24.24.0/bin/node",
+      "args": [
+        "/abs/path/to/drawbridge/dist/cli.js",
+        "run",
+        "-m",
+        "/abs/path/to/drawbridge.yaml",
+        "--",
+        "/Users/you/.nvm/versions/node/v24.24.0/bin/npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2.6.0",
+        "/path/to/workspace"
+      ]
+    }
+  }
+}
+```
+
+> Note: `@modelcontextprotocol/server-filesystem@2.6.0` requires Node `>=24`. All 18 of its tools (including array `paths` on `read_multiple_files` and two-path `source`/`destination` on `move_file` and `copy_file`) are tested in `test/filesystem.test.ts`. Drawbridge forwards `delete_file` and `delete_directory` results unchanged; version `2.6.0` refuses unconfirmed deletes unless the client supports form elicitation or you explicitly pass `--allow-unconfirmed-delete`.
+
 `drawbridge learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
 
 ## Manifest
@@ -71,6 +118,7 @@ Trusted: you, the manifest, the lock, the machine. Untrusted: the MCP server's d
 | Definition changes (restart or mid-session) | Hash pin, rechecked on every list and call |
 | New, shadowing or look-alike tool names | Lock membership and name checks |
 | Path traversal, symlink escape, secret files | `..` rejection, realpath, deny before allow |
+| Tool tampering with Drawbridge files or backups | Unconditional protected-file rule covering manifests, locks, audit logs, backups, and parent/ancestor folders (blocks even under `allow: ["/**"]`) |
 | Undeclared host or argument | Allowlists, deny by default |
 | Secrets in environment | `env_allow` |
 | Floating package version | Launch rejected |
@@ -120,6 +168,7 @@ Misses: secret smuggled through a declared text argument; server reads a secret 
 - Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.
 - Windows is untested; `npx` there needs a shell, which Drawbridge does not use.
 - The lock is not signed. Protect it, and the manifest, with code review, and keep both outside allowed paths.
+- `@modelcontextprotocol/sdk` pulls `@hono/node-server@2.2.0` (`engines.node >= 22.12.0`) for its Streamable HTTP server transport. Drawbridge's stdio runtime never imports or loads it (verified by `test/drawbridge.test.ts` and runtime resolution hooks). On Node 20, `npm ci` only emits an `EBADENGINE` warning unless `engine-strict=true` is set.
 
 ## Related projects
 

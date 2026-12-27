@@ -67,7 +67,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     const rule = `servers.${serverName}.tools.${name}`;
     if (!Object.hasOwn(config.tools, name))
       return block({ rule: "default-deny", what: "tool is not in the manifest", fix: `add "${name}: {}" under servers.${serverName}.tools` });
-    const decision = decide(config.tools[name], rule, args, manifest.dir);
+    const decision = decide(config.tools[name], rule, args, manifest.dir, [manifest.file]);
     if ("block" in decision) return block(decision.block);
     audit(name, "allow", rule, "all arguments passed"); // written first: no audit, no call
     return upstream.callTool({ name, arguments: decision.args });

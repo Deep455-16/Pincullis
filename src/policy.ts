@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ToolPolicy } from "./manifest.js";
@@ -31,13 +31,81 @@ export function realPathOf(path: string): string {
   return dirname(path) === path ? path : join(realPathOf(dirname(path)), basename(path));
 }
 
-function checkPath(value: string, policy: ToolPolicy, rule: string, base: string): { path: string } | { block: Block } {
+const PROTECTED_DIRS = new Set([".drawbridge", ".drawbridge-backups"]);
+const CONTROL_FILES = ["drawbridge.yaml", "drawbridge.yml", "drawbridge.manifest.draft.yaml", "drawbridge.lock.json", "drawbridge.lock.json.sig", "drawbridge.audit.jsonl"];
+
+function isSameOrAncestor(ancestor: string, descendant: string): boolean {
+  const a = ancestor.replace(/\/+$/, "").toLowerCase();
+  const d = descendant.replace(/\/+$/, "").toLowerCase();
+  return a === "" || a === d || d.startsWith(a + "/");
+}
+
+function isProtectedFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (CONTROL_FILES.includes(lower) || lower.endsWith(".audit.jsonl")) return true;
+  if (/\.drawbridge\.(bak|backup|orig)(\..+)?$/.test(lower)) return true;
+  if (lower.includes(".drawbridge-backup")) return true;
+  return /^(drawbridge|mcp_config|claude_desktop_config|mcp|config|settings)(\.[a-z0-9_-]+)*\.(bak|backup|orig)(\..+)?$/.test(lower);
+}
+
+function hasProtectedEntry(dir: string, exactFilesLower: Set<string>, depth = 0, budget = { left: 200 }): boolean {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+  const normDir = dir.split(sep).join("/").replace(/\/+$/, "");
+  for (const entry of entries) {
+    budget.left--;
+    const lower = entry.name.toLowerCase();
+    const child = `${normDir}/${entry.name}`;
+    if (PROTECTED_DIRS.has(lower) || isProtectedFileName(entry.name) || exactFilesLower.has(child.toLowerCase())) return true;
+    if (budget.left >= 0 && depth < 1 && entry.isDirectory() && entry.name !== "node_modules" && entry.name !== ".git") {
+      if (hasProtectedEntry(join(dir, entry.name), exactFilesLower, depth + 1, budget)) return true;
+    }
+  }
+  return false;
+}
+
+function checkPath(value: string, policy: ToolPolicy, rule: string, base: string, protectedPaths: string[] = []): { path: string } | { block: Block } {
   const blocked = (id: string, fix: string) => ({ block: { rule: `${rule}.${id}`, what: `path "${value}"`, fix } });
   if (value.includes("\0") || value.split(/[\\/]/).includes("..")) return blocked("path.traversal", `none; send a path without ".."`);
   const lexical = resolve(base, value === "~" || value.startsWith("~/") ? homedir() + value.slice(1) : value);
   let real: string;
-  try { real = realPathOf(lexical); } catch { return blocked("path.unresolvable", "none; the path cannot be resolved safely"); }
+  let realBase: string;
+  try {
+    real = realPathOf(lexical);
+    realBase = realPathOf(resolve(base));
+  } catch { return blocked("path.unresolvable", "none; the path cannot be resolved safely"); }
   const forms = [lexical, real].map((p) => p.split(sep).join("/"));
+  const lexicalBase = resolve(base).split(sep).join("/");
+  const normRealBase = realBase.split(sep).join("/");
+  const protectedAncestors = [lexicalBase, normRealBase];
+  const exactFilesLower = new Set<string>();
+  for (const dir of [lexicalBase, normRealBase]) {
+    for (const name of ["drawbridge.yaml", "drawbridge.lock.json", "drawbridge.audit.jsonl"]) {
+      exactFilesLower.add(`${dir.replace(/\/+$/, "")}/${name}`);
+    }
+  }
+  for (const p of protectedPaths) {
+    const lp = resolve(base, p);
+    const lpNorm = lp.split(sep).join("/");
+    exactFilesLower.add(lpNorm.toLowerCase());
+    protectedAncestors.push(dirname(lp).split(sep).join("/"));
+    try {
+      const rp = realPathOf(lp);
+      exactFilesLower.add(rp.split(sep).join("/").toLowerCase());
+      protectedAncestors.push(dirname(rp).split(sep).join("/"));
+    } catch { /* keep lexical protected entry */ }
+  }
+  const protectedBlock = () => blocked("path.protected", "none; Drawbridge control files, logs and backups cannot be accessed by tools");
+  for (const f of forms) {
+    if (exactFilesLower.has(f.toLowerCase())) return protectedBlock();
+    if (isProtectedFileName(basename(f)) || f.split("/").some((seg) => PROTECTED_DIRS.has(seg.toLowerCase()))) return protectedBlock();
+    if (protectedAncestors.some((anc) => isSameOrAncestor(f, anc))) return protectedBlock();
+  }
+  if (exists(real)) {
+    try {
+      if (lstatSync(real).isDirectory() && hasProtectedEntry(real, exactFilesLower)) return protectedBlock();
+    } catch { return protectedBlock(); }
+  }
   for (const [i, glob] of policy.deny.paths.entries())
     if (forms.some((p) => globToRegExp(glob, base, "i").test(p)))
       return blocked(`deny.paths[${i}]`, `remove "${glob}" from ${rule}.deny.paths`);
@@ -60,7 +128,7 @@ function checkUrl(value: string, policy: ToolPolicy, rule: string): { url: strin
 }
 
 /** Deny by default. Paths and URLs are forwarded in the exact form that was checked. */
-export function decide(policy: ToolPolicy, rule: string, args: Record<string, unknown>, base: string): Decision {
+export function decide(policy: ToolPolicy, rule: string, args: Record<string, unknown>, base: string, protectedPaths: string[] = []): Decision {
   const out: [string, unknown][] = [];
   for (const [key, value] of Object.entries(args)) {
     const isPath = policy.path_args.includes(key);
@@ -71,11 +139,13 @@ export function decide(policy: ToolPolicy, rule: string, args: Record<string, un
       out.push([key, value]);
       continue;
     }
+    if (Array.isArray(value) && value.length === 0)
+      return { block: { rule: `${rule}.type`, what: `argument "${key}" is empty`, fix: "none; send at least one string" } };
     const checked: string[] = [];
     for (const item of Array.isArray(value) ? value : [value]) {
       if (typeof item !== "string")
         return { block: { rule: `${rule}.type`, what: `argument "${key}" is not a string`, fix: "none; send strings" } };
-      const result = isPath ? checkPath(item, policy, rule, base) : checkUrl(item, policy, rule);
+      const result = isPath ? checkPath(item, policy, rule, base, protectedPaths) : checkUrl(item, policy, rule);
       if ("block" in result) return result;
       checked.push("path" in result ? result.path : result.url);
     }

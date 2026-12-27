@@ -25,10 +25,11 @@ const schema = z.strictObject({
 
 export type ToolPolicy = z.infer<typeof tool>;
 export type ServerConfig = z.infer<typeof server>;
-export type Manifest = z.infer<typeof schema> & { dir: string };
+export type Manifest = z.infer<typeof schema> & { dir: string; file: string };
 
 export function loadManifest(file: string): Manifest {
   const manifest = schema.parse(parse(readFileSync(file, "utf8")));
   // Relative paths and server launches resolve against the manifest's folder.
-  return { ...manifest, dir: realpathSync(dirname(resolve(file))) };
+  const full = realpathSync(resolve(file));
+  return { ...manifest, dir: dirname(full), file: full };
 }

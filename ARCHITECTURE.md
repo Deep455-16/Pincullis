@@ -4,9 +4,9 @@
 |---|---|
 | `src/pin.ts` | Canonical JSON, hashes, launch pinning rules |
 | `src/manifest.ts` | Manifest schema (strict: unknown keys are errors) |
-| `src/upstream.ts` | Spawns servers without a shell and with an exact environment |
+| `src/upstream.ts` | Spawns servers without a shell and with an exact environment (preserves `node`/command dir in `PATH` when `PATH` is allowed) |
 | `src/lock.ts` | `lock`, `verify`, name and definition checks |
-| `src/policy.ts` | Glob, path, URL and argument decisions |
+| `src/policy.ts` | Glob, path, URL, argument, and unconditional protected-file/folder decisions |
 | `src/proxy.ts` | The gate and audit log |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
