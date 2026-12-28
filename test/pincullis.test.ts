@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { canonical, toolHash, unpinnedReason } from "../src/pin.js";
 import { decide, globToRegExp } from "../src/policy.js";
+import { probePlatformSandbox } from "../src/sandbox.js";
 import { connect } from "../src/upstream.js";
 import { runSuite } from "../dist/attack/suite.js";
 
@@ -168,6 +169,11 @@ describe("attack suite against the real proxy", () => {
   it("blocks every in-scope attack with no false blocks", async () => {
     const s = await runSuite();
     expect(s.falseBlocks).toBe(0);
-    expect(s.misses).toEqual(["secret smuggled through a declared text argument", "server reads a secret internally on an allowed call"]);
+    const sb = probePlatformSandbox({ forceRefresh: true });
+    if (sb.available) {
+      expect(s.misses).toEqual([]);
+    } else {
+      expect(s.misses).toEqual(["server reads a secret internally on an allowed call"]);
+    }
   }, 120_000);
 });

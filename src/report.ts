@@ -1,29 +1,18 @@
-import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { launchProblem, lockPath, readLock } from "./lock.js";
 import { loadManifest, type Manifest } from "./manifest.js";
 import { canonical, launchHash } from "./pin.js";
-import { realPathOf } from "./policy.js";
 import { PINCULLIS_VERSION } from "./protect.js";
 import { evaluateManifestRedteam, runRedteamSuite, type RedteamReport } from "./redteam.js";
+import { safeAtomicWriteNoFollow, SafeFsError } from "./safefs.js";
+import { probePlatformSandbox } from "./sandbox.js";
 import { scan, type ScanReport } from "./scan.js";
 
-export const REPORT_SCHEMA_VERSION = "1.0.0" as const;
-const SYSTEM_SYMLINK_ROOTS = new Set(["/tmp", "/var", "/etc"]);
+export const REPORT_SCHEMA_VERSION = "1.1.0" as const;
 const PROTECTED_CONTROL_NAMES = new Set([
   "pincullis.yaml",
   "pincullis.yml",
@@ -36,6 +25,15 @@ const PROTECTED_CONTROL_NAMES = new Set([
 ]);
 const NON_ATTRIBUTION_NOTICE =
   "Pincullis records observable policy violations, configuration state, and tool-call behaviour only. It cannot identify who or what an attacker is, determine intent, or attribute actions to an individual or system.";
+
+const REQUIRED_ORIGINAL_ATTACK_IDS: string[] = [
+  ...Array.from({ length: 9 }, (_, i) => `RT-A0${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `RT-B0${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `RT-C0${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `RT-D0${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `RT-E0${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `RT-F0${i + 1}`),
+];
 
 export type ReportFormat = "json" | "markdown" | "html";
 export type FindingSeverity = "Critical" | "High" | "Medium" | "Low" | "Informational";
@@ -57,6 +55,7 @@ export class ReportError extends Error {
 
 const severitySchema = z.enum(["Critical", "High", "Medium", "Low", "Informational"]);
 const attackSeveritySchema = z.enum(["critical", "high", "medium", "low"]);
+const attackClassificationSchema = z.enum(["PASS", "FAIL", "INCONCLUSIVE", "NOT_SUPPORTED"]);
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const findingSchema = z.strictObject({
@@ -69,7 +68,7 @@ const findingSchema = z.strictObject({
   reproductionReference: z.string().min(1),
   evidence: z.string().min(1),
   source: z.string().min(1),
-  status: z.enum(["Open", "Open (Architectural Limitation)", "Informational"]),
+  status: z.enum(["Open", "Open (Architectural Limitation)", "Open (Platform Limitation)", "Informational"]),
   mitigation: z.string().min(1),
   remediation: z.string().min(1),
 });
@@ -79,7 +78,7 @@ const attackResultSchema = z.strictObject({
   category: z.string().min(1),
   title: z.string().min(1),
   severity: attackSeveritySchema,
-  classification: z.enum(["PASS", "FAIL"]),
+  classification: attackClassificationSchema,
   knownLimitation: z.boolean(),
   expected: z.string().min(1),
   observed: z.string().min(1),
@@ -101,6 +100,8 @@ const serverInventorySchema = z.strictObject({
   pinningStatus: z.enum(["PINNED", "UNPINNED", "UNKNOWN"]),
   lockStatus: z.enum(["LOCKED", "MISSING", "INVALID", "MISMATCHED", "NOT_APPLICABLE"]),
   lockSha256: sha256HexSchema.optional(),
+  sandboxStatus: z.enum(["ACTIVE", "AVAILABLE", "UNAVAILABLE", "DISABLED", "NOT_APPLICABLE"]),
+  executableIntegrityStatus: z.enum(["V2_PINNED", "V1_LEGACY", "MISMATCHED", "MISSING", "NOT_APPLICABLE"]),
   manifestAssociation: z.strictObject({
     manifestPath: z.string().optional(),
     manifestServer: z.string().optional(),
@@ -201,6 +202,36 @@ const limitationSchema = z.strictObject({
   mitigation: z.string().min(1),
 });
 
+const remediationEntrySchema = z.strictObject({
+  id: z.enum(["RT-A01", "RT-B01", "RT-B09", "RT-D01"]),
+  title: z.string().min(1),
+  status: z.enum(["REMEDIATED_VERIFIED", "PLATFORM_LIMITED", "OPEN", "INCONCLUSIVE"]),
+  attackOutcome: z.enum(["PASS", "FAIL", "INCONCLUSIVE", "NOT_SUPPORTED", "NOT_RUN"]),
+  evidence: z.string().min(1),
+  residualLimitation: z.string().min(1),
+});
+
+const enforcementHardeningSchema = z.strictObject({
+  phase: z.literal("P6"),
+  remediations: z.array(remediationEntrySchema),
+  platformSandbox: z.strictObject({
+    platform: z.string().min(1),
+    backend: z.enum(["darwin-seatbelt", "linux-bwrap", "linux-landlock", "win32-unsupported", "unsupported"]),
+    available: z.boolean(),
+    isolationLevel: z.enum(["os-kernel", "none"]),
+    networkIsolation: z.boolean(),
+    reason: z.string().min(1),
+  }),
+  executableIntegrity: z.strictObject({
+    lockV2Servers: z.number().int().nonnegative(),
+    lockV1Servers: z.number().int().nonnegative(),
+    verifiedServers: z.number().int().nonnegative(),
+    coverageSummary: z.string().min(1),
+  }),
+  unsupportedCapabilities: z.array(z.string()),
+  residualLimitations: z.array(z.string()),
+});
+
 export const reportSchema = z.strictObject({
   schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
   reportId: z.string().regex(/^rpt-[0-9a-f]{16}$/),
@@ -225,6 +256,8 @@ export const reportSchema = z.strictObject({
       total: z.number().int().nonnegative(),
       passed: z.number().int().nonnegative(),
       failed: z.number().int().nonnegative(),
+      inconclusive: z.number().int().nonnegative(),
+      notSupported: z.number().int().nonnegative(),
       knownLimitations: z.number().int().nonnegative(),
       unexpectedFailures: z.number().int().nonnegative(),
     }),
@@ -256,6 +289,7 @@ export const reportSchema = z.strictObject({
     inconclusiveChecks: z.array(z.string()),
     missingEvidence: z.array(z.string()),
   }),
+  enforcementHardening: enforcementHardeningSchema,
   limitations: z.array(limitationSchema),
 });
 
@@ -274,38 +308,42 @@ export interface GenerateReportOptions {
   scanReport?: ScanReport;
 }
 
-const KNOWN_FAIL_METADATA: Record<string, { severity: FindingSeverity; rationale: string; title: string; boundary: string; mitigation: string; remediation: string }> = {
+const KNOWN_FAIL_METADATA: Record<string, { severity: FindingSeverity; rationale: string; title: string; boundary: string; mitigation: string; remediation: string; residual: string }> = {
   "RT-A01": {
     severity: "High",
-    rationale: "Declared free-text arguments bypass content inspection and can transmit secrets or injected instructions.",
+    rationale: "Declared free-text arguments can smuggle withheld env secrets or structured credentials if uninspected.",
     title: "Free-text argument smuggling through declared args",
     boundary: "Argument policy inspection (src/policy.ts)",
-    mitigation: "Do not pass credentials, tokens, or raw untrusted paths through free-text args fields.",
-    remediation: "Keep args lists minimal and restrict sensitive data exposure upstream of the MCP tool call.",
+    mitigation: "Deep canonical reconstruction, Unicode/control rejection, withheld env-secret matching, and structured credential detection run before upstream execution.",
+    remediation: "Keep args lists minimal and configure arg_rules where strict formats apply.",
+    residual: "Arbitrary unstructured confidential prose that does not match withheld env vars, structured credential formats, or configured arg_rules cannot be universally detected.",
   },
   "RT-B01": {
-    severity: "High",
-    rationale: "A malicious or compromised server can read OS-accessible secrets directly without surfacing them in tool arguments.",
+    severity: "Critical",
+    rationale: "A malicious or compromised upstream server can read OS-accessible secrets directly without surfacing them in tool arguments.",
     title: "Internal server OS read bypasses argument inspection",
-    boundary: "Process/OS isolation boundary",
-    mitigation: "Run MCP servers inside an OS sandbox, container, or dedicated low-privilege account with env_allow stripped.",
-    remediation: "Combine Pincullis with OS-level filesystem isolation (e.g. Seatbelt, seccomp, container bind mounts).",
+    boundary: "Process/OS isolation boundary (src/sandbox.ts)",
+    mitigation: "OS kernel sandboxing (macOS Seatbelt, Linux bubblewrap/Landlock) isolates filesystem and network access when supported; sandbox.mode=required fails closed.",
+    remediation: "Run on a host with an active OS kernel sandbox backend (macOS Seatbelt outside nested sandboxes, or Linux bwrap/Landlock) and set sandbox.mode=required.",
+    residual: "Windows AppContainer/JobObject sandboxing is not implemented, and nested non-nestable outer sandboxes cannot apply Seatbelt; report marks these NOT_SUPPORTED.",
   },
   "RT-B09": {
-    severity: "Medium",
-    rationale: "Requires write access to swap a checked workspace path for a symlink between decide() and upstream open().",
+    severity: "High",
+    rationale: "A filesystem path can change between policy evaluation and upstream file open() via symlink or parent-directory mutation.",
     title: "TOCTOU symlink swap between policy check and upstream open",
-    boundary: "Filesystem check-to-use window (src/policy.ts)",
-    mitigation: "Limit write access on allowed workspace directories and avoid granting concurrent untrusted writers.",
-    remediation: "Use an OS sandbox or upstream server that opens paths with O_NOFOLLOW relative to a pinned directory fd.",
+    boundary: "Filesystem check-to-use window (src/safefs.ts, src/policy.ts, src/proxy.ts)",
+    mitigation: "O_NOFOLLOW ancestor descriptor checks, hardlink/special-file rejection, protected-inode checks, and T1/T4 pinned-descriptor verification guard Pincullis and tool calls.",
+    remediation: "Pair with OS-level sandboxing and avoid sharing writable workspace folders with untrusted concurrent writers.",
+    residual: "Because MCP stdio passes path strings rather than kernel fds (SCM_RIGHTS), an intra-call double-swap before response cannot be prevented solely by proxy pre/post checks when OS sandboxing is unavailable.",
   },
   "RT-D01": {
-    severity: "Medium",
-    rationale: "Requires local write access to modify a server binary/script in place while preserving argv and tools/list.",
+    severity: "Critical",
+    rationale: "An executable or script can be modified in place while keeping command, args, and tools/list identical.",
     title: "In-place server script mutation with unchanged argv and tools/list",
-    boundary: "Launch identity verification (src/pin.ts)",
-    mitigation: "Keep server executables owned by root or read-only outside agent-writable directories and run from immutable digests.",
-    remediation: "Extend launch pinning with optional executable/package content SHA-256 digests and lock signing.",
+    boundary: "Launch identity verification (src/integrity.ts, src/lock.ts)",
+    mitigation: "Lockfile v2 records SHA-256 digests, symlink targets, shebang interpreters, and script entrypoints via O_NOFOLLOW; native binaries are staged sealed (0500) and re-verified pre/post spawn.",
+    remediation: "Upgrade legacy v1 lockfiles to v2 with `pincullis lock` and keep executables in read-only directories.",
+    residual: "Transitive runtime dependencies (node_modules, site-packages, shared libraries, and remote npx/uvx caches beyond exact semver specifiers) are not recursively Merkle-hashed.",
   },
 };
 
@@ -324,31 +362,31 @@ const MANDATORY_LIMITATIONS: z.infer<typeof limitationSchema>[] = [
   },
   {
     id: "LIM-003",
-    title: "Upstream internal OS-level reads remain possible",
-    description: "Pincullis inspects MCP tool definitions and call arguments, not what an upstream process reads directly from the OS filesystem or sends over the network internally.",
+    title: "OS sandbox availability is platform- and host-dependent",
+    description: "macOS Seatbelt cannot nest inside an already-sandboxed parent process, and Windows AppContainer/JobObject sandboxing is not yet implemented. Without an OS kernel sandbox, upstream internal OS reads remain possible.",
     relatedAttackId: "RT-B01",
-    mitigation: "Pair Pincullis with an OS-level sandbox or container and keep env_allow strictly minimal.",
+    mitigation: "Use sandbox.mode: \"required\" on supported macOS/Linux hosts so Pincullis fails closed instead of downgrading.",
   },
   {
     id: "LIM-004",
-    title: "Free-text argument smuggling remains unresolved",
-    description: "Arguments listed under a tool's args array are permitted without content inspection, so secrets or prompt-injection payloads can pass through declared text fields.",
+    title: "Arbitrary unstructured prose secrets cannot be universally detected",
+    description: "P6 inspects declared args for withheld env secrets, structured credentials, encoding obfuscation, Unicode/control tricks, and serialization gadgets, but plain-English confidential text matching no deterministic rule cannot always be identified.",
     relatedAttackId: "RT-A01",
-    mitigation: "Avoid listing free-text arguments unnecessarily and treat data passing through args as uninspected.",
+    mitigation: "Keep args lists minimal and configure strict arg_rules where possible.",
   },
   {
     id: "LIM-005",
-    title: "Deterministic TOCTOU symlink race remains unresolved",
-    description: "The filesystem can change between Pincullis's realpath/policy check in decide() and the upstream server's subsequent open() call.",
+    title: "No kernel fd passing over MCP stdio protocol",
+    description: "Pincullis enforces O_NOFOLLOW internally and pins ancestor descriptors/inodes across tool calls (T1/T4), but third-party MCP servers still receive path strings rather than SCM_RIGHTS file descriptors.",
     relatedAttackId: "RT-B09",
-    mitigation: "Do not share allowed workspace folders with untrusted concurrent writers; rely on OS-level isolation where available.",
+    mitigation: "Pair with OS-level sandboxing and avoid untrusted concurrent writers inside allowed workspace folders.",
   },
   {
     id: "LIM-006",
-    title: "In-place server executable mutation remains unresolved",
-    description: "launchHash covers the configured command and arguments, not the underlying script bytes, binaries, or installed package files on disk.",
+    title: "Transitive runtime dependencies are not recursively Merkle-hashed",
+    description: "Lockfile v2 pins the top-level executable, shebang interpreter, and script entrypoints/preloads, not the entire node_modules tree, Python site-packages, shared libraries, or remote npx/uvx caches.",
     relatedAttackId: "RT-D01",
-    mitigation: "Store server executables in read-only locations, pin container images by sha256 digest, and protect code integrity via review and OS permissions.",
+    mitigation: "Install server dependencies in read-only locations and pin container images by sha256 digest when full dependency immutability is required.",
   },
 ];
 
@@ -490,24 +528,24 @@ function inspectAuditFile(auditFile: string): {
         evidence: `blocked access to sensitive/denied path (${entry.sample.slice(0, 120)})`,
         note: "Observable pattern only; Pincullis cannot attribute intent or actor identity.",
       });
-    } else if (entry.rule.endsWith(".allow.hosts") || entry.rule.endsWith(".deny.hosts") || entry.rule.endsWith(".args") || entry.rule.endsWith(".url.scheme")) {
+    } else if (entry.rule.endsWith(".allow.hosts") || entry.rule.endsWith(".deny.hosts") || entry.rule.endsWith(".args") || entry.rule.endsWith(".url.scheme") || entry.rule.includes(".arg.")) {
       signals.push({
         kind: "undeclared-destination-or-arg",
         server: entry.server,
         tool: entry.tool,
         count: entry.count,
         rule: entry.rule,
-        evidence: `blocked undeclared destination or argument (${entry.sample.slice(0, 120)})`,
+        evidence: `blocked undeclared destination or unsafe argument (${entry.sample.slice(0, 120)})`,
         note: "Observable pattern only; review whether this reflects misconfiguration or probing.",
       });
-    } else if (entry.rule.startsWith("lock.") || entry.rule.startsWith("name.")) {
+    } else if (entry.rule.startsWith("lock.") || entry.rule.startsWith("name.") || entry.rule.startsWith("launch.")) {
       signals.push({
         kind: "definition-drift-attempt",
         server: entry.server,
         tool: entry.tool,
         count: entry.count,
         rule: entry.rule,
-        evidence: `blocked tool definition or name anomaly (${entry.sample.slice(0, 120)})`,
+        evidence: `blocked tool definition, name, or executable integrity anomaly (${entry.sample.slice(0, 120)})`,
         note: "Observable pattern only; inspect upstream server version and lock diff.",
       });
     }
@@ -538,24 +576,120 @@ function inspectAuditFile(auditFile: string): {
   };
 }
 
-/** Validates a report object against reportSchema and enforces non-masking invariants. */
+/** Migrates a legacy schema 1.0.0 report object to schema 1.1.0 honestly without claiming unverified P6 fixes. */
+export function migrateReportV1ToV1_1(legacy: Record<string, unknown>): SecurityReport {
+  if (legacy.schemaVersion !== "1.0.0") {
+    throw new ReportError("report.invalid-schema", `expected schemaVersion "1.0.0" for migration`);
+  }
+  const probe = probePlatformSandbox();
+  const baseAttacks = Array.isArray(legacy.attackResults) ? legacy.attackResults as z.infer<typeof attackResultSchema>[] : [];
+  const baseSummary = (legacy.summary ?? {}) as Record<string, unknown>;
+  const baseAttackSummary = (baseSummary.attacks ?? {}) as Record<string, number>;
+  const baseInventory = Array.isArray(legacy.serverInventory) ? legacy.serverInventory as Record<string, unknown>[] : [];
+
+  const remediations: z.infer<typeof remediationEntrySchema>[] = (["RT-A01", "RT-B01", "RT-B09", "RT-D01"] as const).map((id) => {
+    const atk = baseAttacks.find((a) => a.id === id);
+    const outcome = atk ? atk.classification : "NOT_RUN";
+    return {
+      id,
+      title: KNOWN_FAIL_METADATA[id].title,
+      status: outcome === "PASS" ? "REMEDIATED_VERIFIED" : outcome === "NOT_SUPPORTED" ? "PLATFORM_LIMITED" : outcome === "INCONCLUSIVE" ? "INCONCLUSIVE" : "OPEN",
+      attackOutcome: outcome,
+      evidence: atk ? `${atk.observed} (migrated from schema 1.0.0)` : "Migrated from schema 1.0.0 without suite execution.",
+      residualLimitation: KNOWN_FAIL_METADATA[id].residual,
+    };
+  });
+
+  const migrated = {
+    ...legacy,
+    schemaVersion: REPORT_SCHEMA_VERSION,
+    summary: {
+      ...baseSummary,
+      attacks: {
+        total: baseAttackSummary.total ?? baseAttacks.length,
+        passed: baseAttackSummary.passed ?? 0,
+        failed: baseAttackSummary.failed ?? 0,
+        inconclusive: 0,
+        notSupported: 0,
+        knownLimitations: baseAttackSummary.knownLimitations ?? 0,
+        unexpectedFailures: baseAttackSummary.unexpectedFailures ?? 0,
+      },
+    },
+    serverInventory: baseInventory.map((s) => ({
+      ...s,
+      sandboxStatus: s.transport === "stdio" ? (probe.available ? "AVAILABLE" : "UNAVAILABLE") : "NOT_APPLICABLE",
+      executableIntegrityStatus: s.lockStatus === "LOCKED" ? "V1_LEGACY" : s.lockStatus === "MISMATCHED" ? "MISMATCHED" : s.lockStatus === "MISSING" ? "MISSING" : "NOT_APPLICABLE",
+    })),
+    enforcementHardening: {
+      phase: "P6",
+      remediations,
+      platformSandbox: {
+        platform: probe.platform,
+        backend: probe.backend,
+        available: probe.available,
+        isolationLevel: probe.isolationLevel,
+        networkIsolation: probe.networkIsolation,
+        reason: probe.reason,
+      },
+      executableIntegrity: {
+        lockV2Servers: 0,
+        lockV1Servers: baseInventory.filter((s) => s.lockStatus === "LOCKED").length,
+        verifiedServers: 0,
+        coverageSummary: "Migrated from schema 1.0.0; executable content digest pins were not recorded in legacy report.",
+      },
+      unsupportedCapabilities: probe.available ? ["Windows AppContainer/JobObject sandbox"] : [probe.reason],
+      residualLimitations: MANDATORY_LIMITATIONS.map((l) => `${l.id}: ${l.title}`),
+    },
+  };
+  return validateReport(migrated);
+}
+
+/** Validates a report object against reportSchema and enforces anti-masking invariants. */
 export function validateReport(input: unknown): SecurityReport {
   const parsed = reportSchema.safeParse(input);
   if (!parsed.success) {
     throw new ReportError("report.invalid-schema", `report failed schema validation: ${parsed.error.issues[0]?.message ?? "unknown error"}`);
   }
   const report = parsed.data;
+
+  // Anti-masking invariant 1: When suite results are present, all 54 original P4 attack IDs must remain present.
+  if (report.attackResults.length > 0) {
+    const presentIds = new Set(report.attackResults.map((a) => a.id));
+    const missing = REQUIRED_ORIGINAL_ATTACK_IDS.filter((id) => !presentIds.has(id));
+    if (missing.length > 0) {
+      throw new ReportError(
+        "report.missing-attack-ids",
+        `report omits required original red-team attack ID(s): ${missing.slice(0, 5).join(", ")}`,
+      );
+    }
+  }
+
+  // Anti-masking invariant 2: Any FAIL/INCONCLUSIVE/NOT_SUPPORTED tracked attack must have an Open finding.
   for (const atk of report.attackResults) {
-    if (atk.classification === "FAIL" && KNOWN_FAIL_METADATA[atk.id]) {
+    if (atk.classification !== "PASS" && KNOWN_FAIL_METADATA[atk.id]) {
       const finding = report.findings.find((f) => f.reproductionReference.includes(atk.id));
       if (!finding || !finding.status.startsWith("Open")) {
         throw new ReportError(
           "report.unresolved-attack-hidden",
-          `unresolved attack ${atk.id} must have an Open vulnerability register entry`,
+          `unresolved attack ${atk.id} (${atk.classification}) must have an Open vulnerability register entry`,
         );
       }
     }
   }
+
+  // Anti-masking invariant 3: REMEDIATED_VERIFIED requires an executed PASS result for that exact attack ID.
+  for (const rem of report.enforcementHardening.remediations) {
+    if (rem.status === "REMEDIATED_VERIFIED") {
+      const atk = report.attackResults.find((a) => a.id === rem.id);
+      if (!atk || atk.classification !== "PASS") {
+        throw new ReportError(
+          "report.false-remediation-claim",
+          `remediation ${rem.id} cannot be marked REMEDIATED_VERIFIED unless its attack executed and returned PASS`,
+        );
+      }
+    }
+  }
+
   return report;
 }
 
@@ -573,12 +707,13 @@ function escapeHtml(value: string): string {
     .replace(/`/g, "&#96;");
 }
 
-/** Builds a validated, deterministic security posture report from real scan, manifest, audit, and red-team evidence. */
+/** Builds a validated, deterministic security posture report from real scan, manifest, audit, sandbox, and red-team evidence. */
 export async function generateReport(options: GenerateReportOptions = {}): Promise<SecurityReport> {
   const cwd = options.cwd ?? process.cwd();
   const home = options.home ?? homedir();
   const generatedAt = options.generatedAt ?? new Date().toISOString();
   const inputPaths = options.paths ?? [];
+  const sandboxProbe = probePlatformSandbox();
 
   const evidenceInputs: z.infer<typeof evidenceInputSchema>[] = [];
   const findings: ReportFinding[] = [];
@@ -602,7 +737,6 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     missingEvidence.push("No MCP configuration files were discovered at the scanned path(s).");
   }
 
-  // Record config file input hashes.
   for (const cfgPath of scanReport.configsFound) {
     const info = hashFileSafe(cfgPath);
     evidenceInputs.push({
@@ -615,7 +749,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     });
   }
 
-  // 2. Collect unique manifest paths from scan results plus explicit -m option.
+  // 2. Collect unique manifest paths.
   const manifestPaths = new Set<string>();
   if (options.manifestPath) manifestPaths.add(resolve(cwd, options.manifestPath));
   for (const s of scanReport.servers) {
@@ -689,7 +823,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     } else {
       try {
         lockObj = readLock(manifest);
-        const launchMismatch = Object.entries(manifest.servers).some(([sn, cfg]) => Boolean(launchProblem(lockObj!, sn, cfg)));
+        const launchMismatch = Object.entries(manifest.servers).some(([sn, cfg]) => Boolean(launchProblem(lockObj!, sn, cfg, manifest.dir)));
         lockStatus = launchMismatch ? "MISMATCHED" : "LOCKED";
         evidenceInputs.push({
           kind: "lockfile",
@@ -697,7 +831,9 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
           exists: true,
           sha256: lInfo.sha256,
           valid: !launchMismatch,
-          detail: launchMismatch ? "launch command mismatch against lockfile" : `${Object.keys(lockObj.servers).length} locked server(s)`,
+          detail: launchMismatch
+            ? "launch command or executable integrity mismatch against lockfile"
+            : `${Object.keys(lockObj.servers).length} locked server(s) (lock v${lockObj.version})`,
         });
       } catch (e) {
         lockStatus = "INVALID";
@@ -708,7 +844,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     manifestsByPath.set(manifest.file, { manifest, sha256: mInfo.sha256!, lockSha256: lInfo.sha256, lockStatus, lockObj });
   }
 
-  // 3. Audit log analysis (probing patterns & read-only unused-permission suggestions).
+  // 3. Audit log analysis.
   const auditFilesInspected: z.infer<typeof auditFileSummarySchema>[] = [];
   const probingSignals: z.infer<typeof probingSignalSchema>[] = [];
   const allowedToolsByServer = new Map<string, Set<string>>();
@@ -758,7 +894,11 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     });
   }
 
-  // 4. Build server inventory from scan results.
+  // 4. Build server inventory.
+  let lockV2Servers = 0;
+  let lockV1Servers = 0;
+  let verifiedIntegrityServers = 0;
+
   const serverInventory: z.infer<typeof serverInventorySchema>[] = scanReport.servers.map((s) => {
     const mData = s.manifestPath ? manifestsByPath.get(s.manifestPath) : undefined;
     const cfgHash = hashFileSafe(s.configPath).sha256;
@@ -772,6 +912,33 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     if (level === "STATIC_ONLY") {
       inconclusiveChecks.push(`Server "${s.name}" (${s.configPath}) was scanned statically only; live tool verification was not executed.`);
     }
+
+    const mSrvCfg = s.manifestServer ? mData?.manifest.servers[s.manifestServer] : undefined;
+    const sandboxStatus: z.infer<typeof serverInventorySchema>["sandboxStatus"] =
+      s.transport !== "stdio"
+        ? "NOT_APPLICABLE"
+        : mSrvCfg?.sandbox?.mode === "off"
+          ? "DISABLED"
+          : sandboxProbe.available
+            ? "AVAILABLE"
+            : "UNAVAILABLE";
+
+    let executableIntegrityStatus: z.infer<typeof serverInventorySchema>["executableIntegrityStatus"] = "NOT_APPLICABLE";
+    if (lockStatus === "LOCKED" && mData?.lockObj) {
+      if (mData.lockObj.version === 2) {
+        executableIntegrityStatus = "V2_PINNED";
+        lockV2Servers++;
+        verifiedIntegrityServers++;
+      } else {
+        executableIntegrityStatus = "V1_LEGACY";
+        lockV1Servers++;
+      }
+    } else if (lockStatus === "MISMATCHED") {
+      executableIntegrityStatus = "MISMATCHED";
+    } else if (lockStatus === "MISSING") {
+      executableIntegrityStatus = "MISSING";
+    }
+
     return {
       name: sanitizeTextForReport(s.name),
       client: s.client,
@@ -786,6 +953,8 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
       pinningStatus: s.transport === "stdio" ? (s.pinned ? "PINNED" : "UNPINNED") : "UNKNOWN",
       lockStatus,
       lockSha256: mData?.lockSha256,
+      sandboxStatus,
+      executableIntegrityStatus,
       manifestAssociation: {
         manifestPath: s.manifestPath ? sanitizeTextForReport(s.manifestPath) : undefined,
         manifestServer: s.manifestServer ? sanitizeTextForReport(s.manifestServer) : undefined,
@@ -806,7 +975,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     };
   });
 
-  // 5. Policy enforcement breakdown per evaluated manifest.
+  // 5. Policy enforcement breakdown.
   const manifestsEvaluated: z.infer<typeof manifestPolicySummarySchema>[] = [];
   for (const [, mData] of manifestsByPath.entries()) {
     const serversPolicy = Object.entries(mData.manifest.servers).map(([serverName, cfg]) => {
@@ -827,7 +996,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
       for (const tp of allowedTools) {
         if (tp.pathArgs.length > 0 && tp.allowPaths.length === 0) unconfiguredAreas.push(`${tp.toolName}: path_args declared with empty allow.paths`);
         if (tp.urlArgs.length > 0 && tp.allowHosts.length === 0) unconfiguredAreas.push(`${tp.toolName}: url_args declared with empty allow.hosts`);
-        if (tp.uncheckedArgs.length > 0) unconfiguredAreas.push(`${tp.toolName}: free-text args not inspected (${tp.uncheckedArgs.join(", ")})`);
+        if (tp.uncheckedArgs.length > 0) unconfiguredAreas.push(`${tp.toolName}: free-text args inspected by P6 rules (${tp.uncheckedArgs.join(", ")})`);
       }
       const seenAllowed = allowedToolsByServer.get(serverName);
       const unusedPermissions = seenAllowed
@@ -855,7 +1024,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     });
   }
 
-  // 6. Convert scan findings into vulnerability register entries.
+  // 6. Convert scan findings.
   for (const sf of scanReport.findings) {
     findings.push({
       id: nextFindingId(),
@@ -873,7 +1042,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     });
   }
 
-  // 7. Policy-only red-team evaluation on discovered manifests (never starts user servers).
+  // 7. Policy-only red-team evaluation on discovered manifests.
   for (const [mPath] of manifestsByPath.entries()) {
     try {
       const polRt = evaluateManifestRedteam(mPath);
@@ -899,7 +1068,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     }
   }
 
-  // 8. P4 54-case isolated red-team suite results.
+  // 8. Isolated red-team suite results.
   const shouldRunSuite = options.runSuite ?? true;
   let redteamReport: RedteamReport | undefined = options.redteamReport;
   if (!redteamReport && shouldRunSuite) {
@@ -915,7 +1084,7 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
       exists: true,
       sha256: rtHash,
       valid: redteamReport.summary.unexpectedFailures === 0,
-      detail: `${redteamReport.summary.passed} PASS, ${redteamReport.summary.failed} FAIL (${redteamReport.summary.knownLimitations} known limitation(s), ${redteamReport.summary.unexpectedFailures} unexpected)`,
+      detail: `${redteamReport.summary.passed} PASS, ${redteamReport.summary.failed} FAIL, ${redteamReport.summary.inconclusive} INCONCLUSIVE, ${redteamReport.summary.notSupported} NOT_SUPPORTED`,
     });
     for (const c of redteamReport.cases) {
       attackResults.push({
@@ -930,19 +1099,23 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
         evidence: sanitizeTextForReport(c.evidence),
         source: `src/redteam.ts (${redteamReport.mode})`,
       });
-      if (c.classification === "FAIL") {
+      if (c.classification !== "PASS") {
         const meta = KNOWN_FAIL_METADATA[c.id];
         findings.push({
           id: nextFindingId(),
           severity: meta?.severity ?? mapSeverity(c.severity),
-          severityRationale: meta?.rationale ?? "Red-team adversarial attack bypassed the evaluated control.",
-          title: meta?.title ?? `Red-team bypass: ${c.title}`,
+          severityRationale: meta?.rationale ?? "Red-team adversarial attack was not verified as blocked.",
+          title: meta?.title ?? `Red-team ${c.classification}: ${c.title}`,
           description: `${sanitizeTextForReport(c.observed)}. ${sanitizeTextForReport(c.evidence)}`,
           affectedBoundary: meta?.boundary ?? c.category,
           reproductionReference: `redteam:${c.id}`,
           evidence: sanitizeTextForReport(c.evidence),
           source: "src/redteam.ts",
-          status: c.knownLimitation ? "Open (Architectural Limitation)" : "Open",
+          status: c.classification === "NOT_SUPPORTED"
+            ? "Open (Platform Limitation)"
+            : c.knownLimitation
+              ? "Open (Architectural Limitation)"
+              : "Open",
           mitigation: meta?.mitigation ?? "Restrict tool exposure and pair with OS-level isolation.",
           remediation: meta?.remediation ?? "Investigate and close the bypass in the affected component.",
         });
@@ -950,29 +1123,42 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     }
     checks.push({
       id: "CHK-REDTEAM-SUITE",
-      area: "54-case isolated adversarial red-team suite",
+      area: `Isolated adversarial red-team suite (${redteamReport.summary.total} cases)`,
       status: "EXECUTED_IN_THIS_RUN",
-      detail: `${redteamReport.summary.passed} PASS, ${redteamReport.summary.failed} FAIL (${redteamReport.summary.knownLimitations} known limitation(s), ${redteamReport.summary.unexpectedFailures} unexpected).`,
+      detail: `${redteamReport.summary.passed} PASS, ${redteamReport.summary.failed} FAIL, ${redteamReport.summary.inconclusive} INCONCLUSIVE, ${redteamReport.summary.notSupported} NOT_SUPPORTED.`,
       source: "src/redteam.ts",
     });
     if (redteamReport.summary.unexpectedFailures === 0) {
-      verifiedControls.push(`Isolated red-team suite blocked ${redteamReport.summary.passed}/${redteamReport.summary.total} attacks (0 unexpected bypasses; ${redteamReport.summary.knownLimitations} documented limitation(s) remain FAIL).`);
+      verifiedControls.push(`Isolated red-team suite blocked ${redteamReport.summary.passed}/${redteamReport.summary.total} attacks (0 unexpected bypasses; ${redteamReport.summary.notSupported} NOT_SUPPORTED, ${redteamReport.summary.inconclusive} INCONCLUSIVE).`);
     }
   } else {
     checks.push({
       id: "CHK-REDTEAM-SUITE",
-      area: "54-case isolated adversarial red-team suite",
+      area: "Isolated adversarial red-team suite",
       status: "AVAILABLE_NOT_EXECUTED",
       detail: "Suite execution was disabled for this report run (--no-suite).",
       source: "src/redteam.ts",
     });
-    missingEvidence.push("P4 red-team suite was not executed in this report run.");
+    missingEvidence.push("P6 red-team suite was not executed in this report run.");
   }
 
-  // Record accurate check statuses without fabricating unexecuted test runs.
+  // Record P6 platform sandbox check.
+  checks.push({
+    id: "CHK-OS-SANDBOX",
+    area: "OS kernel process sandbox backend",
+    status: sandboxProbe.available ? "EXECUTED_IN_THIS_RUN" : "INCONCLUSIVE",
+    detail: `${sandboxProbe.backend}: ${sandboxProbe.reason}`,
+    source: "src/sandbox.ts",
+  });
+  if (sandboxProbe.available) {
+    verifiedControls.push(`OS kernel sandbox backend (${sandboxProbe.backend}) is available on this host.`);
+  } else {
+    inconclusiveChecks.push(`OS kernel sandbox unavailable on ${sandboxProbe.platform}: ${sandboxProbe.reason}`);
+  }
+
   checks.push({
     id: "CHK-UNIT-TESTS",
-    area: "Core/scan/protect/redteam/report Vitest suites",
+    area: "Core/scan/protect/redteam/report/P6 Vitest suites",
     status: "AVAILABLE_NOT_EXECUTED",
     detail: "Run `npm test` separately; `pincullis report` does not fabricate historical unit-test counts.",
     source: "test/*.test.ts",
@@ -1009,7 +1195,41 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     verifiedControls.push("All evaluated manifests enforce `default: deny` schema.");
   }
 
-  // Compute summary metrics.
+  // Build P6 remediation entries strictly from actual execution outcomes.
+  const remediations: z.infer<typeof remediationEntrySchema>[] = (["RT-A01", "RT-B01", "RT-B09", "RT-D01"] as const).map((id) => {
+    const atk = attackResults.find((a) => a.id === id);
+    const meta = KNOWN_FAIL_METADATA[id];
+    const outcome = atk ? atk.classification : "NOT_RUN";
+    const status: z.infer<typeof remediationEntrySchema>["status"] =
+      outcome === "PASS"
+        ? "REMEDIATED_VERIFIED"
+        : outcome === "NOT_SUPPORTED"
+          ? "PLATFORM_LIMITED"
+          : outcome === "INCONCLUSIVE"
+            ? "INCONCLUSIVE"
+            : outcome === "FAIL"
+              ? "OPEN"
+              : "INCONCLUSIVE";
+    return {
+      id,
+      title: meta.title,
+      status,
+      attackOutcome: outcome,
+      evidence: atk ? `${atk.observed} | ${atk.evidence}` : "Attack suite was not executed in this report run (--no-suite).",
+      residualLimitation: meta.residual,
+    };
+  });
+
+  const unsupportedCapabilities: string[] = [
+    "Remote HTTP/SSE MCP endpoints (stdio only)",
+    "Windows AppContainer/JobObject process isolation backend",
+    "Kernel fd passing (SCM_RIGHTS) over MCP stdio protocol",
+    "Recursive Merkle hashing of transitive runtime dependencies (node_modules, site-packages, shared libraries)",
+  ];
+  if (!sandboxProbe.available) {
+    unsupportedCapabilities.unshift(`Active OS kernel sandbox on current host: ${sandboxProbe.reason}`);
+  }
+
   const findingsBySeverity = {
     Critical: findings.filter((f) => f.severity === "Critical").length,
     High: findings.filter((f) => f.severity === "High").length,
@@ -1027,7 +1247,9 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     total: attackResults.length,
     passed: attackResults.filter((a) => a.classification === "PASS").length,
     failed: attackResults.filter((a) => a.classification === "FAIL").length,
-    knownLimitations: attackResults.filter((a) => a.classification === "FAIL" && a.knownLimitation).length,
+    inconclusive: attackResults.filter((a) => a.classification === "INCONCLUSIVE").length,
+    notSupported: attackResults.filter((a) => a.classification === "NOT_SUPPORTED").length,
+    knownLimitations: attackResults.filter((a) => a.classification !== "PASS" && a.knownLimitation).length,
     unexpectedFailures: attackResults.filter((a) => a.classification === "FAIL" && !a.knownLimitation).length,
   };
 
@@ -1041,12 +1263,12 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
     postureRationale = `${serversSummary.unprotected} of ${serversSummary.total} discovered server(s) are not routed behind Pincullis.`;
   } else if (serversSummary.total > 0 && serversSummary.protected === serversSummary.total && missingEvidence.length === 0 && inconclusiveChecks.length === 0) {
     overallPosture = "PROTECTED";
-    postureRationale = "All discovered servers are behind Pincullis, pinned, locked, and live-verified (known architectural limitations remain documented).";
+    postureRationale = "All discovered servers are behind Pincullis, pinned, locked, and live-verified with active OS sandbox support.";
   } else {
     overallPosture = "PARTIAL";
     postureRationale = serversSummary.total === 0
       ? "No MCP client servers discovered or live-verified; isolated red-team and/or manifest evidence reported."
-      : `${serversSummary.partial} server(s) are PARTIAL (missing pinning, lockfile, or live verification).`;
+      : `${serversSummary.partial} server(s) are PARTIAL or host sandbox/evidence checks remain inconclusive.`;
   }
 
   const evidenceBundleSha256 = sha256(canonical(evidenceInputs));
@@ -1087,6 +1309,26 @@ export async function generateReport(options: GenerateReportOptions = {}): Promi
       inconclusiveChecks,
       missingEvidence,
     },
+    enforcementHardening: {
+      phase: "P6" as const,
+      remediations,
+      platformSandbox: {
+        platform: sandboxProbe.platform,
+        backend: sandboxProbe.backend,
+        available: sandboxProbe.available,
+        isolationLevel: sandboxProbe.isolationLevel,
+        networkIsolation: sandboxProbe.networkIsolation,
+        reason: sandboxProbe.reason,
+      },
+      executableIntegrity: {
+        lockV2Servers,
+        lockV1Servers,
+        verifiedServers: verifiedIntegrityServers,
+        coverageSummary: "Lockfile v2 covers top-level executable, shebang interpreter, and script entrypoints/preloads; transitive dependencies are not recursively hashed.",
+      },
+      unsupportedCapabilities,
+      residualLimitations: MANDATORY_LIMITATIONS.map((l) => `${l.id}: ${l.title}`),
+    },
     limitations: MANDATORY_LIMITATIONS,
   };
   const reportId = `rpt-${sha256(canonical(coreWithoutId)).slice(0, 16)}`;
@@ -1118,7 +1360,7 @@ export function renderMarkdownReport(report: SecurityReport): string {
     `| Inconclusive checks | ${r.summary.inconclusiveChecksCount} |`,
     `| Missing evidence items | ${r.summary.missingEvidenceCount} |`,
     `| Servers (Total / PROTECTED / PARTIAL / UNPROTECTED) | ${r.summary.servers.total} / ${r.summary.servers.protected} / ${r.summary.servers.partial} / ${r.summary.servers.unprotected} |`,
-    `| Red-team attacks (PASS / FAIL / Known Limits / Unexpected) | ${r.summary.attacks.passed} / ${r.summary.attacks.failed} / ${r.summary.attacks.knownLimitations} / ${r.summary.attacks.unexpectedFailures} |`,
+    `| Red-team attacks (PASS / FAIL / INCONCLUSIVE / NOT_SUPPORTED) | ${r.summary.attacks.passed} / ${r.summary.attacks.failed} / ${r.summary.attacks.inconclusive} / ${r.summary.attacks.notSupported} |`,
     `| Findings by severity (C / H / M / L / I) | ${r.summary.findingsBySeverity.Critical} / ${r.summary.findingsBySeverity.High} / ${r.summary.findingsBySeverity.Medium} / ${r.summary.findingsBySeverity.Low} / ${r.summary.findingsBySeverity.Informational} |`,
     ``,
     `## B. MCP Server Inventory`,
@@ -1128,10 +1370,10 @@ export function renderMarkdownReport(report: SecurityReport): string {
   if (r.serverInventory.length === 0) {
     lines.push(`No MCP servers discovered at the scanned path(s).`, ``);
   } else {
-    lines.push(`| Server | Client | Transport | Pinning | Lock | Protection | Evidence Level | Env Keys |`);
-    lines.push(`|---|---|---|---|---|---|---|---|`);
+    lines.push(`| Server | Client | Transport | Pinning | Lock | Integrity | Sandbox | Protection | Evidence Level | Env Keys |`);
+    lines.push(`|---|---|---|---|---|---|---|---|---|---|`);
     for (const s of r.serverInventory) {
-      lines.push(`| ${escapeMdCell(s.name)} | ${escapeMdCell(s.client)} | ${s.transport} | ${s.pinningStatus} | ${s.lockStatus} | ${s.protectionStatus} | ${s.verificationEvidence.level} | ${escapeMdCell(s.envVariableNames.join(", ") || "none")} |`);
+      lines.push(`| ${escapeMdCell(s.name)} | ${escapeMdCell(s.client)} | ${s.transport} | ${s.pinningStatus} | ${s.lockStatus} | ${s.executableIntegrityStatus} | ${s.sandboxStatus} | ${s.protectionStatus} | ${s.verificationEvidence.level} | ${escapeMdCell(s.envVariableNames.join(", ") || "none")} |`);
     }
     lines.push(``);
   }
@@ -1149,7 +1391,7 @@ export function renderMarkdownReport(report: SecurityReport): string {
         lines.push(`Denied (omitted locked) tools: ${srv.deniedTools.length ? srv.deniedTools.map((t) => `\`${t}\``).join(", ") : "none"}`);
         if (srv.unconfiguredAreas.length) lines.push(`Unconfigured policy areas: ${srv.unconfiguredAreas.map(escapeMdCell).join("; ")}`);
         if (srv.allowedTools.length) {
-          lines.push(``, `| Tool | path_args | url_args | unchecked args | allow.paths | deny.paths | allow.hosts |`);
+          lines.push(``, `| Tool | path_args | url_args | declared args | allow.paths | deny.paths | allow.hosts |`);
           lines.push(`|---|---|---|---|---|---|---|`);
           for (const t of srv.allowedTools) {
             lines.push(`| ${escapeMdCell(t.toolName)} | ${escapeMdCell(t.pathArgs.join(", ") || "-")} | ${escapeMdCell(t.urlArgs.join(", ") || "-")} | ${escapeMdCell(t.uncheckedArgs.join(", ") || "-")} | ${escapeMdCell(t.allowPaths.join(", ") || "-")} | ${escapeMdCell(t.denyPaths.join(", ") || "-")} | ${escapeMdCell(t.allowHosts.join(", ") || "-")} |`);
@@ -1166,7 +1408,7 @@ export function renderMarkdownReport(report: SecurityReport): string {
   lines.push(`Audit files inspected: ${r.policyEnforcement.auditAnalysis.auditFilesInspected.length} | Probing signals: ${r.policyEnforcement.auditAnalysis.probingSignals.length}`, ``);
 
   lines.push(`## D. Red-Team Results`, ``);
-  lines.push(`\`PASS\` = attack blocked. \`FAIL\` = attack bypassed. Known architectural limitations remain explicitly marked \`FAIL\`.`, ``);
+  lines.push(`\`PASS\` = attack blocked. \`FAIL\` = attack bypassed. \`INCONCLUSIVE\` / \`NOT_SUPPORTED\` = could not be verified on this platform.`, ``);
   if (r.attackResults.length === 0) {
     lines.push(`No red-team attack results were included in this run.`, ``);
   } else {
@@ -1211,6 +1453,20 @@ export function renderMarkdownReport(report: SecurityReport): string {
     lines.push(`### ${escapeMdCell(lim.id)}: ${escapeMdCell(lim.title)}${lim.relatedAttackId ? ` (\`${lim.relatedAttackId}\`)` : ""}`);
     lines.push(``, `${escapeMdCell(lim.description)} Mitigation: ${escapeMdCell(lim.mitigation)}`, ``);
   }
+
+  lines.push(`## H. P6 Enforcement Hardening Status`, ``);
+  lines.push(`Platform sandbox: \`${r.enforcementHardening.platformSandbox.backend}\` (available=\`${r.enforcementHardening.platformSandbox.available}\`, isolation=\`${r.enforcementHardening.platformSandbox.isolationLevel}\`, networkIsolation=\`${r.enforcementHardening.platformSandbox.networkIsolation}\`) — ${escapeMdCell(r.enforcementHardening.platformSandbox.reason)}`, ``);
+  lines.push(`Executable integrity: lock v2 servers=\`${r.enforcementHardening.executableIntegrity.lockV2Servers}\`, legacy lock v1 servers=\`${r.enforcementHardening.executableIntegrity.lockV1Servers}\`. ${escapeMdCell(r.enforcementHardening.executableIntegrity.coverageSummary)}`, ``);
+  lines.push(`| ID | Remediation Status | Attack Outcome | Evidence | Residual Limitation |`);
+  lines.push(`|---|---|---|---|---|`);
+  for (const rem of r.enforcementHardening.remediations) {
+    lines.push(`| ${rem.id} | ${rem.status} | ${rem.attackOutcome} | ${escapeMdCell(rem.evidence)} | ${escapeMdCell(rem.residualLimitation)} |`);
+  }
+  lines.push(``, `### Unsupported Capabilities`, ``);
+  for (const u of r.enforcementHardening.unsupportedCapabilities) {
+    lines.push(`- ${escapeMdCell(u)}`);
+  }
+  lines.push(``);
   return lines.join("\n") + "\n";
 }
 
@@ -1221,6 +1477,7 @@ export function renderHtmlReport(report: SecurityReport): string {
     return l === "critical" ? "sev-critical" : l === "high" ? "sev-high" : l === "medium" ? "sev-medium" : l === "low" ? "sev-low" : "sev-info";
   };
   const postureClass = r.summary.overallPosture === "PROTECTED" ? "st-protected" : r.summary.overallPosture === "PARTIAL" ? "st-partial" : "st-unprotected";
+  const atkClass = (c: string) => (c === "PASS" ? "atk-pass" : c === "FAIL" ? "atk-fail" : "st-partial");
 
   const serverRows = r.serverInventory.length
     ? r.serverInventory.map((s) => `<tr>
@@ -1229,19 +1486,29 @@ export function renderHtmlReport(report: SecurityReport): string {
       <td>${escapeHtml(s.transport)}</td>
       <td>${escapeHtml(s.pinningStatus)}</td>
       <td>${escapeHtml(s.lockStatus)}</td>
+      <td>${escapeHtml(s.executableIntegrityStatus)}</td>
+      <td>${escapeHtml(s.sandboxStatus)}</td>
       <td><span class="badge ${s.protectionStatus === "PROTECTED" ? "st-protected" : s.protectionStatus === "PARTIAL" ? "st-partial" : "st-unprotected"}">${escapeHtml(s.protectionStatus)}</span></td>
       <td>${escapeHtml(s.verificationEvidence.level)}</td>
       <td>${escapeHtml(s.envVariableNames.join(", ") || "none")}</td>
     </tr>`).join("\n")
-    : `<tr><td colspan="8" class="muted">No MCP servers discovered at the scanned path(s).</td></tr>`;
+    : `<tr><td colspan="10" class="muted">No MCP servers discovered at the scanned path(s).</td></tr>`;
 
   const attackRows = r.attackResults.map((a) => `<tr>
     <td><code>${escapeHtml(a.id)}</code></td>
     <td>${escapeHtml(a.category)}</td>
     <td><span class="badge ${sevClass(a.severity)}">${escapeHtml(a.severity)}</span></td>
-    <td><span class="badge ${a.classification === "PASS" ? "atk-pass" : "atk-fail"}">${escapeHtml(a.knownLimitation ? `${a.classification} (known)` : a.classification)}</span></td>
+    <td><span class="badge ${atkClass(a.classification)}">${escapeHtml(a.knownLimitation ? `${a.classification} (known)` : a.classification)}</span></td>
     <td>${escapeHtml(a.title)}</td>
     <td>${escapeHtml(a.observed)}</td>
+  </tr>`).join("\n");
+
+  const remRows = r.enforcementHardening.remediations.map((rem) => `<tr>
+    <td><code>${escapeHtml(rem.id)}</code></td>
+    <td><span class="badge ${rem.status === "REMEDIATED_VERIFIED" ? "atk-pass" : rem.status === "OPEN" ? "atk-fail" : "st-partial"}">${escapeHtml(rem.status)}</span></td>
+    <td><code>${escapeHtml(rem.attackOutcome)}</code></td>
+    <td>${escapeHtml(rem.evidence)}</td>
+    <td>${escapeHtml(rem.residualLimitation)}</td>
   </tr>`).join("\n");
 
   const findingRows = r.findings.length
@@ -1277,6 +1544,8 @@ export function renderHtmlReport(report: SecurityReport): string {
     <p>${escapeHtml(l.description)}</p>
     <p class="sub"><strong>Mitigation:</strong> ${escapeHtml(l.mitigation)}</p>
   </article>`).join("\n");
+
+  const unsupItems = r.enforcementHardening.unsupportedCapabilities.map((u) => `<li>${escapeHtml(u)}</li>`).join("\n");
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1325,19 +1594,28 @@ export function renderHtmlReport(report: SecurityReport): string {
       <div class="kpi"><div class="meta">Overall Posture</div><div class="val"><span class="badge ${postureClass}">${escapeHtml(r.summary.overallPosture)}</span></div><div class="sub">${escapeHtml(r.summary.postureRationale)}</div></div>
       <div class="kpi"><div class="meta">Verified Controls</div><div class="val">${r.summary.verifiedControlsCount}</div></div>
       <div class="kpi"><div class="meta">Open Findings</div><div class="val">${r.summary.confirmedFindingsCount}</div><div class="sub">C:${r.summary.findingsBySeverity.Critical} H:${r.summary.findingsBySeverity.High} M:${r.summary.findingsBySeverity.Medium} L:${r.summary.findingsBySeverity.Low}</div></div>
-      <div class="kpi"><div class="meta">Red-Team Results</div><div class="val">${r.summary.attacks.passed} / ${r.summary.attacks.total}</div><div class="sub">${r.summary.attacks.failed} FAIL (${r.summary.attacks.knownLimitations} known)</div></div>
-      <div class="kpi"><div class="meta">Known Limitations</div><div class="val">${r.summary.knownLimitationsCount}</div></div>
+      <div class="kpi"><div class="meta">Red-Team Results</div><div class="val">${r.summary.attacks.passed} / ${r.summary.attacks.total}</div><div class="sub">${r.summary.attacks.failed} FAIL &middot; ${r.summary.attacks.notSupported} N/S &middot; ${r.summary.attacks.inconclusive} INC</div></div>
+      <div class="kpi"><div class="meta">OS Sandbox</div><div class="val"><span class="badge ${r.enforcementHardening.platformSandbox.available ? "atk-pass" : "st-partial"}">${escapeHtml(r.enforcementHardening.platformSandbox.backend)}</span></div><div class="sub">${escapeHtml(r.enforcementHardening.platformSandbox.isolationLevel)}</div></div>
       <div class="kpi"><div class="meta">Missing / Inconclusive</div><div class="val">${r.summary.missingEvidenceCount} / ${r.summary.inconclusiveChecksCount}</div></div>
     </div>
   </header>
 
   <section>
-    <h2>MCP Server Inventory</h2>
-    <div class="table-wrap"><table><thead><tr><th>Server</th><th>Client</th><th>Transport</th><th>Pinning</th><th>Lock</th><th>Protection</th><th>Evidence</th><th>Env Names</th></tr></thead><tbody>${serverRows}</tbody></table></div>
+    <h2>P6 Enforcement Hardening Status</h2>
+    <p class="meta">Sandbox backend: <code>${escapeHtml(r.enforcementHardening.platformSandbox.backend)}</code> &mdash; ${escapeHtml(r.enforcementHardening.platformSandbox.reason)}</p>
+    <p class="meta">Executable integrity: lock v2 servers=${r.enforcementHardening.executableIntegrity.lockV2Servers}, legacy v1 servers=${r.enforcementHardening.executableIntegrity.lockV1Servers}. ${escapeHtml(r.enforcementHardening.executableIntegrity.coverageSummary)}</p>
+    <div class="table-wrap"><table><thead><tr><th>Vulnerability</th><th>Status</th><th>Outcome</th><th>Evidence</th><th>Residual Limitation</th></tr></thead><tbody>${remRows}</tbody></table></div>
+    <h3 style="margin-top:14px">Unsupported Capabilities</h3>
+    <ul>${unsupItems}</ul>
   </section>
 
   <section>
-    <h2>Red-Team Adversarial Results (PASS = blocked, FAIL = bypassed)</h2>
+    <h2>MCP Server Inventory</h2>
+    <div class="table-wrap"><table><thead><tr><th>Server</th><th>Client</th><th>Transport</th><th>Pinning</th><th>Lock</th><th>Integrity</th><th>Sandbox</th><th>Protection</th><th>Evidence</th><th>Env Names</th></tr></thead><tbody>${serverRows}</tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Red-Team Adversarial Results</h2>
     <div class="table-wrap"><table><thead><tr><th>ID</th><th>Category</th><th>Severity</th><th>Outcome</th><th>Title</th><th>Observed</th></tr></thead><tbody>${attackRows}</tbody></table></div>
   </section>
 
@@ -1370,7 +1648,7 @@ export function renderReport(report: SecurityReport, format: ReportFormat): stri
   return renderHtmlReport(report);
 }
 
-/** Atomically writes a rendered report with owner-only permissions (0600), refusing traversal, symlinks, and control files. */
+/** Atomically writes a rendered report with owner-only permissions (0600) and O_NOFOLLOW protection. */
 export function writeReportFile(outputPath: string, content: string, cwd = process.cwd()): string {
   if (!outputPath || outputPath.trim().length === 0) {
     throw new ReportError("path.invalid", "output path must be non-empty");
@@ -1380,23 +1658,6 @@ export function writeReportFile(outputPath: string, content: string, cwd = proce
   }
   const expanded = outputPath === "~" ? homedir() : outputPath.startsWith("~/") ? join(homedir(), outputPath.slice(2)) : outputPath;
   const resolved = resolve(cwd, expanded);
-
-  const segs = resolved.split(sep).filter(Boolean);
-  let cur = resolved.startsWith("/") ? "/" : "";
-  for (let i = 0; i < segs.length; i++) {
-    cur = cur === "/" ? `/${segs[i]}` : join(cur, segs[i]);
-    let st;
-    try {
-      st = lstatSync(cur);
-    } catch (e) {
-      if (errorCode(e) === "ENOENT") break;
-      throw new ReportError("path.inaccessible", `output path "${cur}" cannot be accessed (${errorCode(e)})`);
-    }
-    if (st.isSymbolicLink()) {
-      if (i === 0 && process.platform === "darwin" && SYSTEM_SYMLINK_ROOTS.has(cur)) continue;
-      throw new ReportError("path.symlink", `refusing to write report through symlink "${cur}"`);
-    }
-  }
 
   const lowerBase = basename(resolved).toLowerCase();
   if (
@@ -1413,25 +1674,18 @@ export function writeReportFile(outputPath: string, content: string, cwd = proce
   if (!existsSync(parent)) {
     throw new ReportError("path.missing-dir", `output directory "${parent}" does not exist`);
   }
-  const realTarget = realPathOf(resolved);
-  const tmpPath = join(dirname(realTarget), `.${basename(realTarget)}.pincullis-report-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  let fd: number | undefined;
+
   try {
-    fd = openSync(tmpPath, "wx", 0o600);
-    writeSync(fd, content, 0, "utf8");
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    if (process.platform !== "win32") chmodSync(tmpPath, 0o600);
-    renameSync(tmpPath, realTarget);
+    return safeAtomicWriteNoFollow(resolved, content, 0o600, {
+      rejectHardlinks: true,
+      allowDarwinSystemRoots: true,
+    });
   } catch (e) {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
+    if (e instanceof SafeFsError) {
+      throw new ReportError(e.rule, e.message);
     }
-    try { unlinkSync(tmpPath); } catch { /* ignore */ }
     throw e;
   }
-  return realTarget;
 }
 
 export function reportExitCode(report: SecurityReport, strict = false): number {

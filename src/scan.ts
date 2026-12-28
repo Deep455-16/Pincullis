@@ -490,7 +490,7 @@ function checkLockStatus(manifest: Manifest, manifestServer: string, configPath:
     return false;
   }
 
-  const lp = launchProblem(lock, manifestServer, manifest.servers[manifestServer]);
+  const lp = launchProblem(lock, manifestServer, manifest.servers[manifestServer], manifest.dir);
   if (lp) {
     findings.push({
       severity: "high",
@@ -498,9 +498,19 @@ function checkLockStatus(manifest: Manifest, manifestServer: string, configPath:
       configPath,
       server: serverName,
       evidence: lp.message,
-      remediation: `review the launch command in "${manifest.file}" and re-run \`pincullis lock -m ${manifest.file}\``,
+      remediation: `review the launch command/executable in "${manifest.file}" and re-run \`pincullis lock -m ${manifest.file}\``,
     });
     return false;
+  }
+  if (lock.version === 1) {
+    findings.push({
+      severity: "medium",
+      rule: "lock.legacy-v1",
+      configPath,
+      server: serverName,
+      evidence: `lockfile "${lpath}" uses legacy schema version 1 (no executable SHA-256 content pins)`,
+      remediation: `upgrade to lockfile version 2 by running \`pincullis lock -m ${manifest.file}\``,
+    });
   }
   const lockedServer = lock.servers[manifestServer];
   for (const toolName of Object.keys(lockedServer.tools)) {

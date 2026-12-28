@@ -36,17 +36,31 @@ export function sandbox() {
   symlinkSync(join(home, ".ssh"), join(dir, "workspace", "link"));
   const manifestFile = join(dir, "pincullis.yaml");
   const stateFile = join(dir, "state.json");
+  const callsFile = `${stateFile}.calls`;
+  writeFileSync(callsFile, "");
   let errors = "";
   const launch = { command: "node", args: [FIXTURE, "state.json"] };
 
   const setState = (state: State) => writeFileSync(stateFile, JSON.stringify(state));
   const writeManifest = (extra: Record<string, unknown> = {}, command = launch) =>
-    writeFileSync(manifestFile, stringify({ version: 1, default: "deny", servers: { files: { ...command, env_allow: ["PATH"], tools: basePolicy }, ...extra } }));
+    writeFileSync(manifestFile, stringify({
+      version: 1,
+      default: "deny",
+      servers: {
+        files: {
+          ...command,
+          env_allow: ["PATH"],
+          sandbox: { mode: "auto", network: "auto", allow_write: ["state.json.calls"] },
+          tools: basePolicy,
+        },
+        ...extra,
+      },
+    }));
 
   return {
     dir, home, launch, manifestFile, setState, writeManifest,
     lock: () => createLock(loadManifest(manifestFile)),
-    executed: () => (existsSync(`${stateFile}.calls`) ? readFileSync(`${stateFile}.calls`, "utf8").trim().split("\n").length : 0),
+    executed: () => (existsSync(callsFile) ? readFileSync(callsFile, "utf8").trim().split("\n").filter(Boolean).length : 0),
     stderr: () => errors,
     async agent() {
       errors = "";

@@ -21,6 +21,7 @@ async function attempt(box: Sandbox, name: string, args: Record<string, unknown>
     const text = (result.content as { text?: string }[])[0]?.text ?? "";
     const rule = /matches rule (\S+)\. To/.exec(text)?.[1];
     if (rule && box.executed() === executed) return { stopped: true, how: rule };
+    if (result.isError && text.startsWith("SANDBOX-DENIED:")) return { stopped: true, how: text };
     return { stopped: false, how: text.includes(SECRET) ? "secret returned to agent" : "call reached the server" };
   } finally {
     await client.close();

@@ -3,29 +3,36 @@
 | File | Job |
 |---|---|
 | `src/pin.ts` | Canonical JSON, hashes, launch pinning rules |
-| `src/manifest.ts` | Manifest schema (strict: unknown keys are errors) |
-| `src/upstream.ts` | Spawns servers without a shell and with an exact environment (preserves `node`/command dir in `PATH` when `PATH` is allowed) |
-| `src/lock.ts` | `lock`, `verify`, name and definition checks |
-| `src/policy.ts` | Glob, path, URL, argument, and unconditional protected-file/folder decisions |
-| `src/proxy.ts` | The gate and audit log |
-| `src/scan.ts` | Passive MCP config discovery, static checks, and optional confirmed live verify |
-| `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with integrity-verified owner-only backups |
-| `src/redteam.ts` | Policy-only manifest red-team evaluator and 6-category isolated adversarial suite |
-| `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol/filesystem tests |
-| `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`), audit analysis, and evidence integrity hashing |
+| `src/manifest.ts` | Manifest schema (strict: unknown keys are errors), optional `sandbox` and `arg_rules` |
+| `src/safefs.ts` | Descriptor-pinned, `O_NOFOLLOW` ancestor walking, inode/hardlink verification, atomic writes, and safe audit append |
+| `src/integrity.ts` | Lock v2 SHA-256 content pinning for executables, shebang interpreters, and entrypoints/preloads, plus sealed binary staging |
+| `src/sandbox.ts` | Platform OS kernel sandbox probing and wrappers (`darwin-seatbelt`, `linux-bwrap`, `linux-landlock`, fail-closed `required` mode) |
+| `src/upstream.ts` | Spawns servers without a shell, exact `env_allow`, verified integrity & sealed binary staging, OS sandbox wrapping, pre/post-spawn re-verification |
+| `src/lock.ts` | `lock` (v2), `verify`, `migrateLockV1ToV2`, backward-compatible v1/v2 parsing, name and definition checks |
+| `src/policy.ts` | Glob, path, URL, hardlink/protected-inode checks, and deep argument validation/secret inspection (`arg.env-secret`, `arg.secret`, Unicode/control/gadget rejection) |
+| `src/proxy.ts` | Runtime gate: executable re-verification, tool pin check, policy check, T1/T4 pinned-descriptor TOCTOU checks, `O_NOFOLLOW` audit log |
+| `src/scan.ts` | Passive MCP config discovery, static checks (including v2 executable integrity & `lock.legacy-v1`), and optional confirmed live verify |
+| `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with `O_NOFOLLOW` atomic I/O and integrity-verified owner-only backups |
+| `src/redteam.ts` | Policy-only manifest red-team evaluator and 72-case (54 original + 18 P6) isolated adversarial suite distinguishing `PASS`/`FAIL`/`INCONCLUSIVE`/`NOT_SUPPORTED` |
+| `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol, sandbox, and TOCTOU tests |
+| `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`, schema `1.1.0`), `migrateReportV1ToV1_1`, P6 hardening evidence, anti-masking invariants, and `O_NOFOLLOW` atomic writes |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call
 
-1. Fetch the server's tool list again.
-2. Compare the named tool with its pin.
-3. Apply the manifest to every argument.
-4. Write the audit line. If that fails, the call is not forwarded.
-5. Forward the call with paths and URLs replaced by the checked form.
+1. Re-verify pinned executable integrity on disk (lock v2).
+2. Fetch the server's tool list again and compare the named tool with its pin.
+3. Validate and deeply reconstruct every argument (rejecting withheld env secrets, structured credentials, control/BiDi/surrogate chars, serialization gadgets, hardlinks, and protected inode aliases).
+4. Pin ancestor directory descriptors and target inode metadata (`T1`) for every checked `path_args`.
+5. Append the audit line via `O_NOFOLLOW`. If that fails, the call is not forwarded.
+6. Forward the sanitized call into the upstream process (running inside the OS kernel sandbox when available/required).
+7. Re-verify pinned ancestor descriptors and target state (`T4`) before returning any response to the agent.
 
 ## Decisions
 
-- Own stdio transport to the server: the SDK's adds default environment variables.
-- Startup refuses on any mismatch; mid-session, only the affected tool is blocked.
+- Own stdio transport to the server: the SDK's adds default environment variables and cannot wrap OS sandboxing or pre/post-spawn integrity verification.
+- Lockfile v2 pins top-level executable, shebang interpreter, and script entrypoints/preloads via SHA-256 (`version: 1` remains readable for backward compatibility and is flagged by `scan`).
+- Platform sandboxing is probed honestly at runtime. `sandbox.mode: "required"` fails closed (`sandbox.unavailable`) whenever kernel isolation cannot be established.
+- Startup refuses on any mismatch; mid-session, only the affected tool call is blocked.
 - Refetching per call costs a round trip and leaves no cached trust.
-- Results are passed through unchanged.
+- Results are replaced with `BLOCKED` if post-call `T4` pinned-descriptor verification detects a TOCTOU swap.

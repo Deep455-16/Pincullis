@@ -18,6 +18,7 @@ import { stringify } from "yaml";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
+import { probePlatformSandbox } from "../src/sandbox.js";
 import { runRedteamSuite } from "../dist/redteam.js";
 import {
   generateReport,
@@ -50,35 +51,54 @@ afterEach(() => {
   }
 });
 
-let cachedSuite: Awaited<ReturnType<typeof runRedteamSuite>> | undefined;
-async function getSuite() {
-  if (!cachedSuite) cachedSuite = await runRedteamSuite();
-  return cachedSuite;
+let suitePromise: ReturnType<typeof runRedteamSuite> | undefined;
+function getSuite() {
+  if (!suitePromise) {
+    suitePromise = runRedteamSuite().catch((err) => {
+      suitePromise = undefined;
+      throw err;
+    });
+  }
+  return suitePromise;
 }
 
-describe("P5 report schema, formats, and integrity", () => {
-  it("generates a valid JSON report with all 54 attack IDs, all 4 known FAILs, and all 6 limitations", async () => {
+describe("P5/P6 report schema, formats, and integrity", () => {
+  it("generates a valid JSON report v1.1.0 with all 72 attack IDs (54 original + 18 P6), honest P6 status, and all 6 limitations", async () => {
     const dir = makeTmp();
     const suite = await getSuite();
+    const sb = probePlatformSandbox({ forceRefresh: true });
     const report = await generateReport({ paths: [dir], home: dir, cwd: dir, generatedAt: FIXED_TIME, redteamReport: suite });
 
     const jsonText = renderJsonReport(report);
     const parsed = JSON.parse(jsonText);
     const validated = validateReport(parsed);
 
-    expect(validated.schemaVersion).toBe("1.0.0");
+    expect(validated.schemaVersion).toBe("1.1.0");
     expect(validated.reportId).toMatch(/^rpt-[0-9a-f]{16}$/);
     expect(validated.generatedAt).toBe(FIXED_TIME);
     expect(validated.nonAttributionNotice.toLowerCase()).toContain("cannot identify");
-    expect(validated.attackResults).toHaveLength(54);
-    expect(new Set(validated.attackResults.map((a) => a.id)).size).toBe(54);
+    expect(validated.attackResults).toHaveLength(72);
+    expect(new Set(validated.attackResults.map((a) => a.id)).size).toBe(72);
+    expect(validated.enforcementHardening.phase).toBe("P6");
 
-    for (const id of ["RT-A01", "RT-B01", "RT-B09", "RT-D01"]) {
+    for (const id of ["RT-A01", "RT-B09", "RT-D01"]) {
       const atk = validated.attackResults.find((a) => a.id === id);
-      expect(atk?.classification).toBe("FAIL");
-      expect(atk?.knownLimitation).toBe(true);
-      const finding = validated.findings.find((f) => f.reproductionReference === `redteam:${id}`);
-      expect(finding?.status).toBe("Open (Architectural Limitation)");
+      expect(atk?.classification).toBe("PASS");
+      expect(atk?.knownLimitation).toBe(false);
+      const rem = validated.enforcementHardening.remediations.find((r) => r.id === id);
+      expect(rem?.status).toBe("REMEDIATED_VERIFIED");
+    }
+
+    const b01 = validated.attackResults.find((a) => a.id === "RT-B01");
+    const b01Rem = validated.enforcementHardening.remediations.find((r) => r.id === "RT-B01");
+    if (sb.available) {
+      expect(b01?.classification).toBe("PASS");
+      expect(b01Rem?.status).toBe("REMEDIATED_VERIFIED");
+    } else {
+      expect(b01?.classification).toBe("NOT_SUPPORTED");
+      expect(b01Rem?.status).toBe("PLATFORM_LIMITED");
+      const finding = validated.findings.find((f) => f.reproductionReference === "redteam:RT-B01");
+      expect(finding?.status).toBe("Open (Platform Limitation)");
     }
 
     expect(validated.limitations).toHaveLength(6);
@@ -86,7 +106,7 @@ describe("P5 report schema, formats, and integrity", () => {
     expect(validated.verificationEvidence.missingEvidence.length).toBeGreaterThan(0);
     expect(validated.summary.overallPosture).toBe("PARTIAL");
     expect(reportExitCode(validated, true)).toBe(1);
-  }, 60_000);
+  }, 180_000);
 
   it("produces deterministic, byte-identical reports for equivalent inputs and timestamps", async () => {
     const dir = makeTmp();
@@ -97,7 +117,7 @@ describe("P5 report schema, formats, and integrity", () => {
     expect(renderJsonReport(r1)).toBe(renderJsonReport(r2));
     expect(renderMarkdownReport(r1)).toBe(renderMarkdownReport(r2));
     expect(renderHtmlReport(r1)).toBe(renderHtmlReport(r2));
-  }, 60_000);
+  }, 180_000);
 
   it("renders complete Markdown and self-contained escaped HTML with zero external scripts", async () => {
     const dir = makeTmp();
@@ -122,6 +142,7 @@ describe("P5 report schema, formats, and integrity", () => {
       "## E. Vulnerability Register",
       "## F. Verification Evidence",
       "## G. Architectural Limitations",
+      "## H. P6 Enforcement Hardening Status",
     ]) {
       expect(md).toContain(heading);
     }
@@ -143,7 +164,7 @@ describe("P5 report schema, formats, and integrity", () => {
       expect(out).not.toContain(FAKE_SECRET);
       expect(out).not.toContain(FAKE_TOKEN);
     }
-  }, 60_000);
+  }, 180_000);
 
   it("handles missing manifests, missing locks, unverified servers, malformed evidence, and audit probing", async () => {
     const dir = makeTmp();
@@ -206,7 +227,7 @@ describe("P5 report schema, formats, and integrity", () => {
     // Manifest must remain unmodified by read-only unused-permission suggestions
     expect(readFileSync(manifestFile, "utf8")).toBe(manifestContent);
     expect(renderJsonReport(rFull)).not.toContain(FAKE_SECRET);
-  }, 60_000);
+  }, 180_000);
 
   it("rejects invalid report schemas and attempts to hide unresolved FAIL attacks", async () => {
     const dir = makeTmp();
@@ -215,11 +236,13 @@ describe("P5 report schema, formats, and integrity", () => {
 
     expect(() => validateReport({ ...valid, schemaVersion: "9.9.9" })).toThrow(ReportError);
     expect(() => validateReport({ ...valid, reportId: "not-valid" })).toThrow(ReportError);
+    // Simulate unresolved RT-A01 without an Open finding -> validateReport must reject.
     const hidden = structuredClone(valid);
+    hidden.attackResults.find((a) => a.id === "RT-A01")!.classification = "FAIL";
     hidden.findings = hidden.findings.filter((f) => f.reproductionReference !== "redteam:RT-A01");
     expect(() => validateReport(hidden)).toThrow(ReportError);
     expect(sanitizeTextForReport(`Bearer ${FAKE_TOKEN} --secret=${FAKE_SECRET} https://u:${FAKE_SECRET}@h/x?token=${FAKE_SECRET}`)).not.toContain(FAKE_SECRET);
-  }, 60_000);
+  }, 180_000);
 
   it("writes reports atomically with 0600 permissions and blocks traversal, symlinks, and protected files", () => {
     const dir = makeTmp();
@@ -246,7 +269,7 @@ describe("P5 report schema, formats, and integrity", () => {
     const htmlOut = join(dir, "out.html");
     const jsonText = execFileSync(process.execPath, [CLI, "report", dir, "--format", "json", "--no-suite"], { encoding: "utf8" });
     const parsed = JSON.parse(jsonText);
-    expect(validateReport(parsed).schemaVersion).toBe("1.0.0");
+    expect(validateReport(parsed).schemaVersion).toBe("1.1.0");
 
     const mdText = execFileSync(process.execPath, [CLI, "report", dir, "--format", "markdown", "--no-suite"], { encoding: "utf8" });
     expect(mdText).toContain("# Pincullis Security Posture Report");

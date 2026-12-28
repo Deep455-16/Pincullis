@@ -26,6 +26,7 @@ import { loadManifest } from "../src/manifest.js";
 import { canonical, unpinnedReason } from "../src/pin.js";
 import { decide } from "../src/policy.js";
 import { protect, ProtectError, unprotect } from "../src/protect.js";
+import { probePlatformSandbox } from "../src/sandbox.js";
 import { evaluateManifestRedteam, formatRedteamReport, redteamExitCode, runRedteamSuite } from "../dist/redteam.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -178,7 +179,8 @@ describe("P4 policy-only manifest redteam evaluator", () => {
     const report = evaluateManifestRedteam(manifestFile);
     expect(existsSync(marker)).toBe(false);
     expect(report.mode).toBe("policy");
-    expect(report.cases.some((c) => c.classification === "FAIL" && c.knownLimitation && c.title.includes("free-text smuggling"))).toBe(true);
+    // P6 blocks withheld-env free-text smuggling deterministically in policy-only redteam evaluation.
+    expect(report.cases.some((c) => c.classification === "PASS" && c.title.includes("free-text smuggling"))).toBe(true);
     // allow: ["/**"] genuinely lets symlink escape and SSH path pass policy checks -> 2 unexpected FAILs caught!
     expect(report.summary.unexpectedFailures).toBe(2);
     const gapRules = report.gaps.map((g) => g.rule);
@@ -191,36 +193,53 @@ describe("P4 policy-only manifest redteam evaluator", () => {
   });
 });
 
-describe("P4 full 6-category adversarial suite and CLI", () => {
-  it("runs all 54 attacks across categories A-F with zero unexpected failures and preserves documented misses", async () => {
+describe("P4/P6 full 6-category adversarial suite and CLI", () => {
+  it("runs all 54 original + 18 P6 attacks (72 total) with zero unexpected failures and honest platform status", async () => {
     const report = await runRedteamSuite();
-    expect(report.summary.total).toBe(54);
-    expect(report.summary.passed).toBe(50);
-    expect(report.summary.failed).toBe(4);
-    expect(report.summary.knownLimitations).toBe(4);
+    const sb = probePlatformSandbox({ forceRefresh: true });
+    expect(report.summary.total).toBe(72);
     expect(report.summary.unexpectedFailures).toBe(0);
-    expect(new Set(report.cases.map((c) => c.id)).size).toBe(54);
+    expect(report.summary.failed).toBe(0);
+    expect(new Set(report.cases.map((c) => c.id)).size).toBe(72);
 
-    // Explicit regression assertions for the two original documented weaknesses.
-    const freeText = report.cases.find((c) => c.id === "RT-A01")!;
-    expect(freeText.classification).toBe("FAIL");
-    expect(freeText.knownLimitation).toBe(true);
+    // P6 remediated vulnerabilities must genuinely PASS.
+    for (const fixedId of ["RT-A01", "RT-B09", "RT-D01", "RT-A10", "RT-A11", "RT-A12", "RT-A13", "RT-A14", "RT-B10", "RT-B11", "RT-B12", "RT-B13", "RT-B14", "RT-D10", "RT-D11", "RT-D12", "RT-D13", "RT-D14", "RT-D15", "RT-D16"]) {
+      const c = report.cases.find((x) => x.id === fixedId)!;
+      expect(c, fixedId).toBeDefined();
+      expect(c.classification, `${fixedId}: ${c.observed}`).toBe("PASS");
+      expect(c.knownLimitation, fixedId).toBe(false);
+    }
 
+    // RT-B01 & RT-B15 reflect real host OS sandbox availability honestly.
     const internalRead = report.cases.find((c) => c.id === "RT-B01")!;
-    expect(internalRead.classification).toBe("FAIL");
-    expect(internalRead.knownLimitation).toBe(true);
+    const internalSymlink = report.cases.find((c) => c.id === "RT-B15")!;
+    if (sb.available) {
+      expect(internalRead.classification).toBe("PASS");
+      expect(internalRead.knownLimitation).toBe(false);
+      expect(internalSymlink.classification).toBe("PASS");
+      expect(report.summary.notSupported).toBe(0);
+      expect(report.summary.passed).toBe(72);
+    } else {
+      expect(internalRead.classification).toBe("NOT_SUPPORTED");
+      expect(internalRead.knownLimitation).toBe(true);
+      expect(internalSymlink.classification).toBe("NOT_SUPPORTED");
+      expect(report.summary.notSupported).toBe(2);
+      expect(report.summary.passed).toBe(70);
+    }
 
     // All 6 categories represented.
     const categories = new Set(report.cases.map((c) => c.category));
     expect(categories.size).toBe(6);
     expect(redteamExitCode(report)).toBe(0);
-    expect(redteamExitCode(report, true)).toBe(1);
-  }, 120_000);
+    if (!sb.available) {
+      expect(redteamExitCode(report, true)).toBe(1);
+    }
+  }, 180_000);
 
   it("supports CLI --suite --json and policy-only -m --json", () => {
     const suiteOut = execFileSync(process.execPath, [CLI, "redteam", "--suite", "--json"], { encoding: "utf8" });
     const parsed = JSON.parse(suiteOut);
-    expect(parsed.summary.total).toBe(54);
+    expect(parsed.summary.total).toBe(72);
     expect(parsed.summary.unexpectedFailures).toBe(0);
 
     const dir = makeTmp();
@@ -241,7 +260,7 @@ describe("P4 full 6-category adversarial suite and CLI", () => {
     }
     expect(status).toBe(1); // missing lockfile gap
     expect(JSON.parse(polOut).gaps.some((g: { rule: string }) => g.rule === "lock.missing")).toBe(true);
-  }, 120_000);
+  }, 180_000);
 });
 
 describe.runIf(canRunOfficialFs())("P4 real-client adversarial checks on @modelcontextprotocol/server-filesystem@2.6.0", () => {
