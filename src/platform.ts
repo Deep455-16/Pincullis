@@ -147,6 +147,14 @@ export function parseWindowsSddlAllowSids(sddl: string): { ok: boolean; allowSid
   return { ok: true, allowSids: allow };
 }
 
+/** Allows the icacls SDDL "LA" rendering only for a verified RID 500 owner. */
+export function windowsSddlPrincipalAllowed(ownerSid: string, principal: string): boolean {
+  const owner = ownerSid.toUpperCase();
+  const p = principal.toUpperCase();
+  if (p === "LA") return /-(500)$/i.test(owner);
+  return new Set([owner, "SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4", "CO", "S-1-3-0"]).has(p);
+}
+
 export function verifyOwnerOnlyPermissions(targetPath: string): { ok: true } | { ok: false; reason: string } {
   let st;
   try { st = lstatSync(targetPath); } catch (e) { return { ok: false, reason: `cannot stat: ${(e as Error).message}` }; }
@@ -165,8 +173,8 @@ export function verifyOwnerOnlyPermissions(targetPath: string): { ok: true } | {
     if (!line) return { ok: false, reason: "no DACL found in icacls output" };
     const parsed = parseWindowsSddlAllowSids(line);
     if (!parsed.ok) return { ok: false, reason: parsed.reason ?? "unparseable DACL" };
-    const allowed = new Set([getWindowsCurrentUserSid().toUpperCase(), "SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4", "CO", "S-1-3-0"]);
-    const bad = parsed.allowSids.filter((s) => !allowed.has(s));
+    const ownerSid = getWindowsCurrentUserSid().toUpperCase();
+    const bad = parsed.allowSids.filter((s) => !windowsSddlPrincipalAllowed(ownerSid, s));
     return bad.length === 0 ? { ok: true } : { ok: false, reason: `Windows ACL grants access to non-owner principal(s): ${bad.join(", ")}` };
   } catch (e) {
     return { ok: false, reason: `ACL verification failed: ${(e as Error).message}` };
@@ -246,7 +254,7 @@ class WindowsCimObserver implements ProcessObserver {
   snapshot(): ProcessInfo[] {
     const cmd = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Csv -NoTypeInformation";
     const ps = join(sysRoot(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8", timeout: 15000, windowsHide: true, env: winSystemEnv() });
+    const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8", timeout: 30000, windowsHide: true, env: winSystemEnv() });
     if (r.error || r.status !== 0) throw new Error(`powershell failed: ${r.error?.message ?? `exit ${r.status}`}`);
     const list = parseWindowsProcessCsv(r.stdout);
     if (list.length === 0) throw new Error("Win32_Process returned no processes");

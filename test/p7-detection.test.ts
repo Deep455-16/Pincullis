@@ -17,7 +17,7 @@ import {
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
 import { decide } from "../src/policy.js";
-import { createProcessObserver, descendantsOf, detectCapabilities, parsePosixPs, parseWindowsProcessCsv } from "../src/platform.js";
+import { createProcessObserver, descendantsOf, detectCapabilities, parsePosixPs, parseWindowsProcessCsv, windowsSddlPrincipalAllowed } from "../src/platform.js";
 import { probePlatformSandbox } from "../src/sandbox.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -169,6 +169,20 @@ describe("P7 process monitoring (platform-independent logic)", () => {
   it("live observer sees this very process on the current platform", () => {
     const snap = createProcessObserver().snapshot();
     expect(snap.some((p) => p.pid === process.pid)).toBe(true);
+  });
+});
+
+describe("P7 Windows ACL principal handling", () => {
+  it("allows icacls LA alias only for a verified RID 500 owner", () => {
+    expect(windowsSddlPrincipalAllowed("S-1-5-21-1-2-500", "LA")).toBe(true);
+    expect(windowsSddlPrincipalAllowed("S-1-5-21-1-2-1001", "LA")).toBe(false);
+  });
+
+  it("rejects arbitrary principals and known owner principals remain allowed", () => {
+    const owner = "S-1-5-21-1-2-1001";
+    expect(windowsSddlPrincipalAllowed(owner, "WD")).toBe(false);
+    expect(windowsSddlPrincipalAllowed(owner, owner)).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "SY")).toBe(true);
   });
 });
 
