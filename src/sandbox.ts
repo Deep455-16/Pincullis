@@ -582,7 +582,8 @@ ACCESS_FS_REFER = 1 << 13
 ACCESS_FS_TRUNCATE = 1 << 14
 
 libc = ctypes.CDLL(None, use_errno=True)
-abi = libc.syscall(SYS_landlock_create_ruleset, None, 0, 1)
+libc.syscall.restype = ctypes.c_long
+abi = libc.syscall(ctypes.c_long(SYS_landlock_create_ruleset), ctypes.c_void_p(None), ctypes.c_size_t(0), ctypes.c_uint32(1))
 if abi < 1:
     sys.stderr.write("Landlock ABI unavailable\\n")
     sys.exit(126)
@@ -595,12 +596,13 @@ class RulesetAttr(ctypes.Structure):
     _fields_ = [("handled_access_fs", ctypes.c_uint64), ("handled_access_net", ctypes.c_uint64)]
 
 class PathBeneathAttr(ctypes.Structure):
+    _pack_ = 1
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
 
 handled_net = 0 if (spec["allowNetwork"] or abi < 4) else 3  # BIND_TCP | CONNECT_TCP
 attr = RulesetAttr(handled_fs, handled_net)
 size = 8 if abi < 4 else ctypes.sizeof(attr)
-ruleset_fd = libc.syscall(SYS_landlock_create_ruleset, ctypes.byref(attr), size, 0)
+ruleset_fd = libc.syscall(ctypes.c_long(SYS_landlock_create_ruleset), ctypes.byref(attr), ctypes.c_size_t(size), ctypes.c_uint32(0))
 if ruleset_fd < 0:
     sys.stderr.write(f"landlock_create_ruleset failed: errno={ctypes.get_errno()}\\n")
     sys.exit(126)
@@ -615,7 +617,7 @@ def add_path(path, mask):
         return
     try:
         pb = PathBeneathAttr(mask, fd)
-        libc.syscall(SYS_landlock_add_rule, ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, ctypes.byref(pb), 0)
+        libc.syscall(ctypes.c_long(SYS_landlock_add_rule), ctypes.c_int(ruleset_fd), ctypes.c_int(LANDLOCK_RULE_PATH_BENEATH), ctypes.byref(pb), ctypes.c_uint32(0))
     finally:
         os.close(fd)
 
@@ -627,11 +629,11 @@ for p in spec["writeFiles"]: add_path(p, (ACCESS_FS_READ_FILE | ACCESS_FS_WRITE_
 if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
     sys.stderr.write("PR_SET_NO_NEW_PRIVS failed\\n")
     sys.exit(126)
-if libc.syscall(SYS_landlock_restrict_self, ruleset_fd, 0) != 0:
+if libc.syscall(ctypes.c_long(SYS_landlock_restrict_self), ctypes.c_int(ruleset_fd), ctypes.c_uint32(0)) != 0:
     sys.stderr.write(f"landlock_restrict_self failed: errno={ctypes.get_errno()}\\n")
     sys.exit(126)
 os.close(ruleset_fd)
-os.execve(spec["cmd"], [spec["cmd"], *spec["args"]], os.environ)
+os.execvpe(spec["cmd"], [spec["cmd"], *spec["args"]], os.environ)
 `;
 }
 
@@ -722,13 +724,14 @@ export function wrapWithProcessSandbox(
   }
 
   if (probe.backend === "linux-bwrap") {
+    const realCwd = safeRealOrNull(cwd) ?? resolve(cwd);
     const bw: string[] = ["--die-with-parent"];
     if (!sandboxPaths.allowNetwork) bw.push("--unshare-net");
     for (const d of sandboxPaths.readDirs) if (existsSync(d)) bw.push("--ro-bind", d, d);
     for (const f of sandboxPaths.readFiles) if (existsSync(f)) bw.push("--ro-bind", f, f);
     for (const d of sandboxPaths.writeDirs) if (existsSync(d)) bw.push("--bind", d, d);
     for (const f of sandboxPaths.writeFiles) if (existsSync(f)) bw.push("--bind", f, f);
-    bw.push("--dev-bind", "/dev", "/dev", "--proc", "/proc", "--chdir", cwd, "--", command, ...args);
+    bw.push("--dev-bind", "/dev", "/dev", "--proc", "/proc", "--dir", realCwd, "--chdir", realCwd, "--", command, ...args);
     return {
       command: "bwrap",
       args: bw,

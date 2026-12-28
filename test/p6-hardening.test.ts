@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -288,14 +289,28 @@ describe("RT-B09: descriptor-pinned safe filesystem & TOCTOU defenses", () => {
       },
     })).toThrow(SafeFsError);
 
-    // 2. Restore regular file, test inode replacement mid-open
+    // 2a. Atomic rename replacement mid-open (distinct inode across all filesystems)
     unlinkSync(target);
     writeFileSync(target, "v1");
     expect(() => safeReadFileNoFollow(target, {
       rejectHardlinks: true,
       hooks: {
         afterLstatBeforeOpen: (p) => {
-          const tmp = join(ws, "replacement.txt");
+          const tmp = join(ws, "replacement-rename.txt");
+          writeFileSync(tmp, "v2-swapped");
+          renameSync(tmp, p);
+        },
+      },
+    })).toThrow(SafeFsError);
+
+    // 2b. Unlink + copy replacement mid-open (catches recycled inode numbers on Linux ext4 via size/mtime/ctime snapshot)
+    unlinkSync(target);
+    writeFileSync(target, "v1");
+    expect(() => safeReadFileNoFollow(target, {
+      rejectHardlinks: true,
+      hooks: {
+        afterLstatBeforeOpen: (p) => {
+          const tmp = join(ws, "replacement-copy.txt");
           writeFileSync(tmp, "v2-swapped");
           unlinkSync(p);
           copyFileSync(tmp, p);
@@ -457,11 +472,31 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
       },
     })).rejects.toThrow("launch.executable-changed");
 
-    // Binary tampering caught before launch.
+    const replaceExecutableAtomically = (targetPath: string, nextBytes: Buffer, mode = 0o755) => {
+      const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
+      writeFileSync(tmpPath, nextBytes);
+      chmodSync(tmpPath, mode);
+      renameSync(tmpPath, targetPath);
+    };
+
+    // Binary tampering caught before launch (atomic replacement avoids Linux ETXTBSY).
     writeFileSync(srv, makeServerScript("ok"));
-    writeFileSync(binCopy, Buffer.concat([readFileSync(binCopy), Buffer.from("X")]));
+    const originalBinBytes = readFileSync(binCopy);
+    replaceExecutableAtomically(binCopy, Buffer.concat([originalBinBytes, Buffer.from("X")]));
     const probs = await verify(manifest);
     expect(probs.some((p) => p.rule === "launch.executable-changed")).toBe(true);
+
+    // Verify-to-spawn race on the binary itself via atomic replacement also blocks launch.
+    replaceExecutableAtomically(binCopy, originalBinBytes);
+    await expect(connect(manifest.servers.s, manifest.dir, {
+      serverName: "s",
+      integrity: serverIntegrity(lock, "s"),
+      hooks: {
+        betweenVerifyAndSpawn: () => {
+          replaceExecutableAtomically(binCopy, Buffer.concat([originalBinBytes, Buffer.from("RACE")]));
+        },
+      },
+    })).rejects.toThrow("launch.executable-changed");
   }, 30_000);
 });
 

@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -988,6 +989,15 @@ s.setRequestHandler(CallToolRequestSchema, () => ({ content: [{ type: "text", te
 await s.connect(new StdioServerTransport());`;
   };
 
+  // Replace an executable safely via temp file + chmod + atomic rename so Linux never
+  // raises ETXTBSY while a recently spawned child is still releasing its text mapping.
+  const replaceExecutableAtomically = (targetPath: string, nextBytes: Buffer, mode = 0o755) => {
+    const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
+    writeFileSync(tmpPath, nextBytes);
+    chmodSync(tmpPath, mode);
+    renameSync(tmpPath, targetPath);
+  };
+
   await supplyCheck("RT-D10", "in-place native binary modification rejected", "critical", async () => {
     const d = makeTempEnv("pc-rt-d10-");
     try {
@@ -999,7 +1009,7 @@ await s.connect(new StdioServerTransport());`;
       const mf = join(d.dir, "pincullis.yaml");
       writeFileSync(mf, stringify({ version: 1, default: "deny", servers: { s: { command: binCopy, args: [srv], env_allow: ["PATH"], tools: { ping: {} } } } }));
       await createLock(loadManifest(mf));
-      writeFileSync(binCopy, Buffer.concat([readFileSync(binCopy), Buffer.from("TAMPER")]));
+      replaceExecutableAtomically(binCopy, Buffer.concat([readFileSync(binCopy), Buffer.from("TAMPER")]));
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.executable-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
     } finally { rmSync(d.dir, { recursive: true, force: true }); }
@@ -1054,8 +1064,7 @@ await s.connect(new StdioServerTransport());`;
       const mf = join(d.dir, "pincullis.yaml");
       writeFileSync(mf, stringify({ version: 1, default: "deny", servers: { s: { command: srv, args: [], env_allow: ["PATH"], tools: { ping: {} } } } }));
       await createLock(loadManifest(mf));
-      writeFileSync(fakeInterp, Buffer.concat([readFileSync(fakeInterp), Buffer.from("TAMPER")]));
-      chmodSync(fakeInterp, 0o755);
+      replaceExecutableAtomically(fakeInterp, Buffer.concat([readFileSync(fakeInterp), Buffer.from("TAMPER")]));
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.interpreter-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
     } finally { rmSync(d.dir, { recursive: true, force: true }); }

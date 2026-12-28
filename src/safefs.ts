@@ -88,6 +88,9 @@ export interface PinnedPath {
 
 const errCode = (e: unknown): string => (e as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
 const sameInode = (a: InodeId, b: InodeId): boolean => a.dev === b.dev && a.ino === b.ino;
+// Also compare size/mtime/ctime so recycled inodes on Linux ext4 (unlink + creat) are caught.
+const sameFileSnapshot = (a: Stats, b: Stats): boolean =>
+  sameInode(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 const inodeKey = (st: Stats | InodeId): string => `${String(st.dev)}:${String(st.ino)}`;
 
 function closeQuiet(fd: number | undefined): void {
@@ -262,8 +265,8 @@ export function safeReadFileBufferNoFollow(filePath: string, options: SafeReadOp
     if (options.rejectHardlinks && fdStat.nlink > 1) {
       throw new SafeFsError("path.hardlink", `opened descriptor for "${safeFilePath}" is hard-linked (nlink=${fdStat.nlink})`);
     }
-    if (!sameInode(preStat, fdStat)) {
-      throw new SafeFsError("path.toctou", `file "${safeFilePath}" changed inode between lstat and open`);
+    if (!sameFileSnapshot(preStat, fdStat)) {
+      throw new SafeFsError("path.toctou", `file "${safeFilePath}" changed identity or metadata between lstat and open`);
     }
 
     // Re-verify parent directory inode and directory entry still point to the same fd.
@@ -272,7 +275,7 @@ export function safeReadFileBufferNoFollow(filePath: string, options: SafeReadOp
       throw new SafeFsError("path.toctou", `parent directory "${verifiedParent.parentPath}" was replaced during open`);
     }
     const postEntryStat = lstatOrUndefined(safeFilePath);
-    if (!postEntryStat || postEntryStat.isSymbolicLink() || !sameInode(postEntryStat, fdStat)) {
+    if (!postEntryStat || postEntryStat.isSymbolicLink() || !sameFileSnapshot(postEntryStat, fdStat)) {
       throw new SafeFsError("path.toctou", `file "${safeFilePath}" was replaced during open`);
     }
 
@@ -372,8 +375,8 @@ export function safeAtomicWriteNoFollow(
       if (options.rejectHardlinks && postTarget.nlink > 1) {
         throw new SafeFsError("path.hardlink", `target "${safeTarget}" became hard-linked before atomic rename`);
       }
-      if (existing && !sameInode(existing, postTarget)) {
-        throw new SafeFsError("path.toctou", `target "${safeTarget}" changed inode before atomic rename`);
+      if (existing && !sameFileSnapshot(existing, postTarget)) {
+        throw new SafeFsError("path.toctou", `target "${safeTarget}" changed identity or metadata before atomic rename`);
       }
     }
 

@@ -259,7 +259,7 @@ Misses: secret smuggled through a declared text argument; server reads a secret 
 - Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.
 - Windows is untested; `npx` there needs a shell, which Pincullis does not use.
 - The lock is not signed. Protect it, and the manifest, with code review, and keep both outside allowed paths.
-- `@modelcontextprotocol/sdk` pulls `@hono/node-server@2.2.0` (`engines.node >= 22.12.0`) for its Streamable HTTP server transport. Pincullis's stdio runtime never imports or loads it (verified by `test/pincullis.test.ts` and runtime resolution hooks). On Node 20, `npm ci` only emits an `EBADENGINE` warning unless `engine-strict=true` is set.
+- `@modelcontextprotocol/sdk` allows `@hono/node-server` `"^1.19.9 || ^2.0.5"` for its Streamable HTTP server transport. `package.json` pins `@hono/node-server` to `~2.1.13` via `overrides` (`engines.node >= 20`, 0 audit advisories) so `npm ci --engine-strict` succeeds cleanly on Node 20, Node 22, and Node 24. Pincullis's stdio runtime never imports or loads it (verified by `test/pincullis.test.ts`).
 
 ## Related projects
 

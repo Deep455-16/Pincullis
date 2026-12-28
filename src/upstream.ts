@@ -126,8 +126,14 @@ class ExactEnvTransport implements Transport {
         // 5. Post-spawn integrity re-verification before MCP initialize handshake.
         const postProblems = prepared.reverify();
         if (postProblems.length > 0) {
-          child.kill("SIGKILL");
-          failOnce(new Error(`BLOCKED server ${serverName}: ${postProblems[0].message} (rule ${postProblems[0].rule})`));
+          const err = new Error(`BLOCKED server ${serverName}: ${postProblems[0].message} (rule ${postProblems[0].rule})`);
+          const finish = () => {
+            clearTimeout(timer);
+            failOnce(err);
+          };
+          const timer = setTimeout(finish, 500);
+          child.once("close", finish);
+          try { child.kill("SIGKILL"); } catch { finish(); }
           return;
         }
         settled = true;
@@ -154,8 +160,29 @@ class ExactEnvTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    try { this.child?.stdin?.end(); } catch { /* ignore */ }
-    try { this.child?.kill(); } catch { /* ignore */ }
+    const child = this.child;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolveClose) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(killTimer);
+          clearTimeout(hardTimer);
+          resolveClose();
+        };
+        child.once("close", finish);
+        child.once("error", finish);
+        const killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { finish(); }
+        }, 500);
+        const hardTimer = setTimeout(finish, 2_000);
+        try { child.stdin?.end(); } catch { /* ignore */ }
+        try { child.kill("SIGTERM"); } catch { finish(); }
+      });
+    } else {
+      try { child?.stdin?.end(); } catch { /* ignore */ }
+    }
     this.runCleanups();
   }
 }

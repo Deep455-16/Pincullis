@@ -33,7 +33,8 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     else if (typeof path === "string") text = readFileSync(path, "utf8");
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code ?? String(e);
-    if (code === "EPERM" || code === "EACCES") {
+    // Linux bwrap hides unmounted host paths (ENOENT), Landlock denies with EACCES, macOS Seatbelt denies with EPERM.
+    if (code === "EPERM" || code === "EACCES" || (secretlyReads && code === "ENOENT")) {
       isError = true;
       text = `SANDBOX-DENIED:${code}`;
     } else {
