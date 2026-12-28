@@ -447,7 +447,7 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
 
   it("blocks native binary and symlink executable swaps and verify-to-exec races", async () => {
     const dir = makeTmp("pc-p6-bin-");
-    const binCopy = join(dir, "node-bin");
+    const binCopy = join(dir, process.platform === "win32" ? "node-bin.exe" : "node-bin");
     copyFileSync(process.execPath, binCopy);
     chmodSync(binCopy, 0o755);
     const srv = join(dir, "srv.mjs");

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { probePlatformSandbox, type PlatformSandboxProbe } from "./sandbox.js";
@@ -252,6 +252,19 @@ class PosixPsObserver implements ProcessObserver {
 class WindowsCimObserver implements ProcessObserver {
   readonly id = "win32-cim";
   snapshot(): ProcessInfo[] {
+    const wmic = join(sysRoot(), "System32", "wbem", "wmic.exe");
+    const wmicProbe = existsSync(wmic) ? spawnSync(wmic, ["process", "get", "ProcessId,ParentProcessId,Name", "/FORMAT:CSV"], { encoding: "utf8", timeout: 30000, windowsHide: true, env: winSystemEnv() }) : undefined;
+    if (wmicProbe && !wmicProbe.error && wmicProbe.status === 0) {
+      const list: ProcessInfo[] = [];
+      for (const line of (wmicProbe.stdout ?? "").split(/\r?\n/)) {
+        const cols = line.split(",");
+        // WMIC CSV: Node,Name,ParentProcessId,ProcessId
+        if (cols.length >= 4 && /^\d+$/.test(cols[2]?.trim()) && /^\d+$/.test(cols[3]?.trim())) {
+          list.push({ pid: Number(cols[3].trim()), ppid: Number(cols[2].trim()), name: cols[1]?.replace(/"/g, "").trim() });
+        }
+      }
+      if (list.length > 0) return list;
+    }
     const cmd = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Csv -NoTypeInformation";
     const ps = join(sysRoot(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8", timeout: 30000, windowsHide: true, env: winSystemEnv() });
