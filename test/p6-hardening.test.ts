@@ -484,8 +484,8 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
             break;
           } catch (e) {
             const code = (e as NodeJS.ErrnoException).code;
-            if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+            if (process.platform === "win32" && attempt < 25 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(200, 50 * (attempt + 1)));
               continue;
             }
             throw e;

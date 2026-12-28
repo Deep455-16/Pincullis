@@ -1063,18 +1063,23 @@ await s.connect(new StdioServerTransport());`;
     const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
     writeFileSync(tmpPath, nextBytes);
     chmodSync(tmpPath, mode);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        renameSync(tmpPath, targetPath);
-        break;
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-          continue;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          renameSync(tmpPath, targetPath);
+          break;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (process.platform === "win32" && attempt < 25 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(200, 50 * (attempt + 1)));
+            continue;
+          }
+          throw e;
         }
-        throw e;
       }
+    } catch (e) {
+      try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+      throw e;
     }
   };
 

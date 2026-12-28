@@ -141,8 +141,8 @@ function validateTempCleanupTarget(targetDir: string, options: SafeTempCleanupOp
  */
 export function removeTempDirSync(targetDir: string, options: SafeTempCleanupOptions = {}): void {
   const { resolved } = validateTempCleanupTarget(targetDir, options);
-  const maxAttempts = Math.max(1, options.maxAttempts ?? 8);
-  const baseDelay = Math.max(0, options.retryDelayMs ?? 25);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? (process.platform === "win32" ? 20 : 8));
+  const baseDelay = Math.max(0, options.retryDelayMs ?? (process.platform === "win32" ? 50 : 25));
   const sleep = options.sleepFn ?? defaultSyncSleep;
   const rm = options.rmFn ?? ((p: string) => {
     let st;
@@ -169,7 +169,7 @@ export function removeTempDirSync(targetDir: string, options: SafeTempCleanupOpt
       if (!TRANSIENT_WIN_CLEANUP_CODES.has(code) || attempt === maxAttempts) {
         throw e;
       }
-      sleep(Math.min(100, baseDelay * attempt));
+      sleep(Math.min(200, baseDelay * attempt));
     }
   }
 }
@@ -180,8 +180,8 @@ export function removeTempDirSync(targetDir: string, options: SafeTempCleanupOpt
  */
 export async function removeTempDir(targetDir: string, options: SafeTempCleanupOptions = {}): Promise<void> {
   const { resolved } = validateTempCleanupTarget(targetDir, options);
-  const maxAttempts = Math.max(1, options.maxAttempts ?? 8);
-  const baseDelay = Math.max(0, options.retryDelayMs ?? 25);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? (process.platform === "win32" ? 20 : 8));
+  const baseDelay = Math.max(0, options.retryDelayMs ?? (process.platform === "win32" ? 50 : 25));
   const rm = options.rmFn ?? ((p: string) => {
     let st;
     try {
@@ -207,7 +207,7 @@ export async function removeTempDir(targetDir: string, options: SafeTempCleanupO
       if (!TRANSIENT_WIN_CLEANUP_CODES.has(code) || attempt === maxAttempts) {
         throw e;
       }
-      const delay = Math.min(100, baseDelay * attempt);
+      const delay = Math.min(200, baseDelay * attempt);
       if (options.sleepFn) options.sleepFn(delay);
       else if (delay > 0) await new Promise((r) => setTimeout(r, delay));
     }
