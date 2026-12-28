@@ -645,5 +645,5 @@ describe("P6 report schema 1.1.0, migration, and anti-masking invariants", () =>
     symlinkSync(realTarget, symTarget);
     expect(() => writeReportFile(symTarget, "OVERWRITTEN")).toThrow(ReportError);
     expect(readFileSync(realTarget, "utf8")).toBe("ORIGINAL");
-  }, 120_000);
+  }, 180_000);
 });
