@@ -1,42 +1,140 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { delimiter, dirname, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { buildEffectiveEnv, prepareVerifiedExecution, type ExecutableIntegrity } from "./integrity.js";
 import type { ServerConfig } from "./manifest.js";
 import { pinnedFields, type ToolDef } from "./pin.js";
+import { wrapWithProcessSandbox, type SandboxActivationState, type SandboxProbeOptions } from "./sandbox.js";
 
-/** The SDK's stdio transport adds default env vars, so env_allow needs its own spawn. */
+export interface RuntimeSecurityState {
+  sandbox: SandboxActivationState;
+  integrityVerified: boolean;
+  stagedBinaryUsed: boolean;
+}
+
+export interface ConnectOptions {
+  serverName?: string;
+  integrity?: ExecutableIntegrity;
+  hooks?: { betweenVerifyAndSpawn?: () => void };
+  sandboxProbeOptions?: SandboxProbeOptions;
+}
+
+const runtimeStateByClient = new WeakMap<Client, RuntimeSecurityState>();
+
+export function getRuntimeSecurityState(client: Client): RuntimeSecurityState | undefined {
+  return runtimeStateByClient.get(client);
+}
+
+/**
+ * Custom stdio transport enforcing:
+ *  - exact env_allow filtering (SDK's stdio transport injects default env vars)
+ *  - content-addressed executable integrity verification & binary staging (RT-D01)
+ *  - OS kernel process sandboxing where available, fail-closed when required (RT-B01)
+ */
 class ExactEnvTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
   private child?: ChildProcess;
   private buffer = new ReadBuffer();
-  constructor(private config: ServerConfig, private cwd: string) {}
+  private cleanups: (() => void)[] = [];
+  public runtimeState: RuntimeSecurityState = {
+    sandbox: {
+      status: "UNAVAILABLE",
+      backend: "unsupported",
+      isolationLevel: "none",
+      networkIsolation: false,
+      reason: "not yet started",
+    },
+    integrityVerified: false,
+    stagedBinaryUsed: false,
+  };
+
+  constructor(
+    private config: ServerConfig,
+    private cwd: string,
+    private options: ConnectOptions = {},
+  ) {}
+
+  private runCleanups(): void {
+    while (this.cleanups.length > 0) {
+      try { this.cleanups.pop()!(); } catch { /* ignore cleanup error */ }
+    }
+  }
 
   start(): Promise<void> {
-    const env: Record<string, string> = {};
-    for (const key of this.config.env_allow) {
-      const value = process.env[key];
-      if (value !== undefined) env[key] = value;
+    const env = buildEffectiveEnv(this.config, this.cwd);
+    const serverName = this.options.serverName ?? "upstream";
+
+    // 1. Verify executable integrity & optionally stage standalone native binary.
+    const prepared = prepareVerifiedExecution(serverName, this.config, this.cwd, env, this.options.integrity);
+    this.cleanups.push(prepared.cleanup);
+
+    // 2. Wrap command in OS kernel sandbox if supported (fails closed when sandbox.mode === "required").
+    let wrapped;
+    try {
+      wrapped = wrapWithProcessSandbox(
+        prepared.command,
+        prepared.args,
+        this.config,
+        this.cwd,
+        env,
+        this.options.integrity,
+        this.options.sandboxProbeOptions,
+      );
+      this.cleanups.push(wrapped.cleanup);
+    } catch (e) {
+      this.runCleanups();
+      throw e;
     }
-    if (this.config.env_allow.includes("PATH")) {
-      const parts: string[] = [];
-      if (this.config.command.includes("/") || this.config.command.includes("\\")) {
-        parts.push(dirname(resolve(this.cwd, this.config.command)));
-      }
-      parts.push(dirname(process.execPath));
-      parts.push(...(process.env.PATH ?? "").split(delimiter).filter(Boolean));
-      env.PATH = [...new Set(parts)].join(delimiter);
+
+    this.runtimeState = {
+      sandbox: wrapped.state,
+      integrityVerified: Boolean(this.options.integrity),
+      stagedBinaryUsed: Boolean(prepared.stagedBinaryPath),
+    };
+
+    // 3. Deterministic hook slot for verify-to-exec race tests.
+    this.options.hooks?.betweenVerifyAndSpawn?.();
+
+    // 4. Pre-spawn integrity re-verification.
+    const preProblems = prepared.reverify();
+    if (preProblems.length > 0) {
+      this.runCleanups();
+      throw new Error(`BLOCKED server ${serverName}: ${preProblems[0].message} (rule ${preProblems[0].rule})`);
     }
+
     return new Promise((ready, fail) => {
-      const child = spawn(this.config.command, this.config.args, { cwd: this.cwd, env, shell: false, stdio: ["pipe", "pipe", "inherit"] });
+      let settled = false;
+      const failOnce = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        this.runCleanups();
+        fail(err);
+      };
+
+      const child = spawn(wrapped.command, wrapped.args, {
+        cwd: this.cwd,
+        env: wrapped.env,
+        shell: false,
+        stdio: ["pipe", "pipe", "inherit"],
+      });
       this.child = child;
-      child.once("spawn", () => ready());
-      child.on("error", (e) => { fail(e); this.onerror?.(e); });
-      child.on("close", () => this.onclose?.());
+      child.once("spawn", () => {
+        // 5. Post-spawn integrity re-verification before MCP initialize handshake.
+        const postProblems = prepared.reverify();
+        if (postProblems.length > 0) {
+          child.kill("SIGKILL");
+          failOnce(new Error(`BLOCKED server ${serverName}: ${postProblems[0].message} (rule ${postProblems[0].rule})`));
+          return;
+        }
+        settled = true;
+        ready();
+      });
+      child.on("error", (e) => { failOnce(e); this.onerror?.(e); });
+      child.on("close", () => { this.runCleanups(); this.onclose?.(); });
       child.stdin!.on("error", (e) => this.onerror?.(e));
       child.stdout!.on("data", (chunk: Buffer) => {
         try {
@@ -56,14 +154,17 @@ class ExactEnvTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    this.child?.stdin?.end();
-    this.child?.kill();
+    try { this.child?.stdin?.end(); } catch { /* ignore */ }
+    try { this.child?.kill(); } catch { /* ignore */ }
+    this.runCleanups();
   }
 }
 
-export async function connect(config: ServerConfig, cwd: string): Promise<Client> {
+export async function connect(config: ServerConfig, cwd: string, options: ConnectOptions = {}): Promise<Client> {
   const client = new Client({ name: "pincullis", version: "0.1.0" });
-  await client.connect(new ExactEnvTransport(config, cwd), { timeout: 30_000 });
+  const transport = new ExactEnvTransport(config, cwd, options);
+  await client.connect(transport, { timeout: 30_000 });
+  runtimeStateByClient.set(client, transport.runtimeState);
   return client;
 }
 

@@ -131,13 +131,31 @@ pincullis redteam --suite                    # 54 attacks across categories A-F 
 pincullis redteam --suite --json --strict    # machine-readable JSON; exit 1 on any FAIL/gap
 ```
 
-Every attack is classified as **PASS** (attack blocked) or **FAIL** (attack bypassed). Known architectural limits are explicitly reported as `FAIL (known limitation)` rather than hidden: free-text smuggling through declared `args`, internal OS file reads inside an allowed call, post-check TOCTOU symlink swaps between proxy `decide()` and upstream `open()`, and in-place script rewrites that leave `command`, `args`, and exported `tools/list` unchanged.
+Every attack is classified as **PASS** (attack blocked), **FAIL** (attack bypassed), **INCONCLUSIVE**, or **NOT_SUPPORTED** (when the required OS capability cannot be established on the current host, such as nested macOS Seatbelt or Windows).
 
 P4 hardening closed five concrete issues found during adversarial review: non-standard URL port smuggling and trailing-dot `deny.hosts` normalization bypasses (plus raw/encoded control characters), Unicode NFC/NFD path deny-rule mismatch and missing protection for `.pincullis.restored.json`/`.pincullis-tmp-*` files, `docker run` digest spoofing and unpinned secondary `npx`/`bunx`/`uvx` package flags, renamed/forged restore receipt validation gaps, and malformed JSON-RPC stdout handling in `ExactEnvTransport` (which now closes the upstream immediately to fail closed).
 
+## Enforcement hardening (P6)
+
+P6 extends the red-team suite from 54 to **72 attacks** (retaining all 54 original IDs plus 18 P6 adversarial, interaction, and negative-control cases) and hardens all four previously open vulnerabilities:
+
+- **RT-A01 (Free-text secret smuggling)**: `decide()` deeply reconstructs declared `args` (rejecting non-plain prototypes, getters/setters, symbol keys, `__proto__`/`constructor`/`prototype`/`toJSON` at any depth, non-finite numbers, excessive depth/size, control chars, lone UTF-16 surrogates, and BiDi overrides) and inspects raw/NFKC/zero-width-stripped/URL/Base64/Base64URL/hex projections against withheld `process.env` secrets (excluded by `env_allow`) and high-precision structured credential formats, plus optional per-tool `arg_rules`. *Residual limit*: arbitrary unstructured confidential prose matching no deterministic rule cannot be universally detected.
+- **RT-B01 (Upstream internal OS-level reads)**: `src/sandbox.ts` probes and wraps upstream processes in real OS kernel isolation where supported — macOS Seatbelt (`/usr/bin/sandbox-exec`), Linux `bubblewrap` (`bwrap`), or Linux Landlock LSM (`python3` `ctypes` launcher). Optional manifest `servers.<name>.sandbox.mode` (`auto` | `required` | `off`): under `required`, Pincullis fails closed (`sandbox.unavailable`) instead of silently downgrading. *Platform limit*: macOS cannot nest Seatbelt inside an already-sandboxed parent process, and Windows AppContainer/JobObject isolation is not yet implemented (`win32-unsupported`, reported honestly as `NOT_SUPPORTED`).
+- **RT-B09 (TOCTOU symlink race)**: `src/safefs.ts` introduces `O_NOFOLLOW` + `O_DIRECTORY` ancestor descriptor walking, inode identity verification, hardlink (`nlink > 1`) and special-file rejection, and safe atomic write/audit-append primitives used across `manifest.ts`, `lock.ts`, `proxy.ts`, `protect.ts`, `report.ts`, and `policy.ts`. Runtime `T1`/`T4` pinned-descriptor checks catch symlink swaps, parent-directory swaps, and hardlink creation across tool calls. *Residual limit*: MCP stdio passes path strings rather than kernel file descriptors (`SCM_RIGHTS`).
+- **RT-D01 (In-place executable modification)**: `src/integrity.ts` and lockfile **version 2** record SHA-256 digests, symlink targets, shebang interpreters, and local script entrypoints/preloads via `O_NOFOLLOW`. `ExactEnvTransport` stages standalone native binaries into a sealed `0500` private copy and re-verifies digests pre-spawn, post-spawn, and mid-session. Legacy `version: 1` lockfiles remain readable (flagged by `scan` as `lock.legacy-v1`) and can be upgraded via `migrateLockV1ToV2()` or `pincullis lock`. *Residual limit*: transitive runtime dependencies (`node_modules`, `site-packages`, shared libraries, and remote `npx`/`uvx` caches) are not recursively Merkle-hashed.
+
+### Platform enforcement matrix
+
+| Platform | OS Sandbox Backend | Network Isolation | `O_NOFOLLOW` Descriptor Checks | Lock v2 Executable Integrity |
+|---|---|---|---|---|
+| macOS (host) | `darwin-seatbelt` (`/usr/bin/sandbox-exec`) | Yes | Yes | Yes |
+| macOS (nested sandbox) | `NOT_SUPPORTED` (`EPERM` on nested `sandbox_apply`) | No (fails closed if `mode: required`) | Yes | Yes |
+| Linux | `linux-bwrap` (preferred) or `linux-landlock` (kernel >= 5.13) | Yes (`bwrap` / Landlock ABI v4+) | Yes | Yes |
+| Windows | `win32-unsupported` (not yet implemented) | No (fails closed if `mode: required`) | Partial (`lstat`/`fstat` inode checks) | Yes |
+
 ## Security posture reporting (`report`)
 
-Generate a reproducible, evidence-backed security posture report in JSON (`schemaVersion: "1.0.0"`), Markdown, or self-contained HTML (zero external scripts or dependencies, strict CSP and escaping):
+Generate a reproducible, evidence-backed security posture report in JSON (`schemaVersion: "1.1.0"`), Markdown, or self-contained HTML (zero external scripts or dependencies, strict CSP and escaping):
 
 ```sh
 pincullis report --format json
@@ -146,7 +164,7 @@ pincullis report --format html --output /tmp/pincullis-report.html
 pincullis report --format json --strict
 ```
 
-Every report includes an executive summary, MCP server inventory (env variable **names** only), policy enforcement and read-only audit analysis (probing signals and unused-permission suggestions, never auto-applied), all 54 P4 red-team attack outcomes with `RT-A01`, `RT-B01`, `RT-B09`, and `RT-D01` remaining visibly `FAIL`, a vulnerability register (`Critical`, `High`, `Medium`, `Low`, `Informational`), verification evidence with SHA-256 input hashes distinguishing executed checks from static/unexecuted checks, and all six architectural limitations.
+Every report includes an executive summary, MCP server inventory (including `executableIntegrityStatus` and `sandboxStatus`; env variable **names** only), policy enforcement and read-only audit analysis (probing signals and unused-permission suggestions, never auto-applied), all 72 red-team attack outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `NOT_SUPPORTED`), a vulnerability register (`Critical`, `High`, `Medium`, `Low`, `Informational`), verification evidence with SHA-256 input hashes, a dedicated **P6 Enforcement Hardening Status** section with anti-masking invariants (forbidding `REMEDIATED_VERIFIED` unless the attack executed and returned `PASS`), and all six architectural limitations. `migrateReportV1ToV1_1()` upgrades legacy `1.0.0` reports without fabricating unverified fixes.
 
 Reports never execute user-configured MCP servers, never export secret values or raw environment variables, reject traversal/symlink/protected output paths, and write files atomically with owner-only permissions (`0600`). Pincullis explicitly states that it records observable policy violations and tool behaviour only and cannot identify who or what an attacker is.
 
@@ -231,11 +249,11 @@ Misses: secret smuggled through a declared text argument; server reads a secret 
 
 ## Limitations
 
-- It sees tool-call arguments, not what a server does internally. A malicious server can read any file its user can. Use a sandbox too.
+- OS sandbox availability is platform- and host-dependent: macOS Seatbelt cannot nest inside an already-sandboxed process, and Windows AppContainer/JobObject isolation is not yet implemented. Set `sandbox.mode: "required"` to fail closed when kernel isolation is unavailable.
 - It does not stop prompt injection inside data. A description that is already poisoned when you lock it is pinned as approved; only the gate limits what follows.
-- Arguments listed under `args` are not inspected, so data can leave through them.
-- The launch hash covers the command and arguments, not the files or package contents behind them.
-- Path checks can be raced (the filesystem may change between check and use). Hard links are not detected.
+- Arbitrary unstructured confidential prose passed through declared `args` that matches no withheld env secret, structured credential format, or `arg_rules` cannot be universally detected.
+- Lockfile v2 pins the top-level executable, shebang interpreter, and script entrypoints/preloads, not transitive runtime dependencies (`node_modules`, `site-packages`, shared libraries, or remote `npx`/`uvx` caches).
+- Pincullis enforces `O_NOFOLLOW` and `T1`/`T4` pinned-descriptor verification across calls, but third-party MCP stdio servers receive path strings rather than kernel file descriptors (`SCM_RIGHTS`). Hard links (`nlink > 1`) are rejected on tool-call paths and protected files.
 - A server that follows HTTP redirects can reach hosts that were never checked.
 - Only MCP tools are forwarded. Resources, prompts, server instructions, tool titles and output schemas are dropped.
 - Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.

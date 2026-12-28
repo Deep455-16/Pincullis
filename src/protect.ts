@@ -1,20 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
-  readFileSync,
-  renameSync,
   unlinkSync,
-  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stringify } from "yaml";
 import { z } from "zod";
@@ -22,6 +16,7 @@ import { createLock, launchProblem, lockPath, readLock, verify } from "./lock.js
 import { loadManifest, type Manifest } from "./manifest.js";
 import { canonical, launchHash } from "./pin.js";
 import { realPathOf } from "./policy.js";
+import { safeAtomicWriteNoFollow, SafeFsError, safeReadFileNoFollow } from "./safefs.js";
 import { parsePincullisWrapper, redactArgs, redactUrl, staticUnpinnedReason } from "./scan.js";
 
 export const PINCULLIS_VERSION = "0.1.0";
@@ -406,29 +401,32 @@ export function formatServerDiff(serverName: string, beforeEntry: Record<string,
   return lines.join("\n");
 }
 
-function atomicWriteFile(targetPath: string, content: string, mode: number, hook?: (tmpFile: string) => void): void {
-  if (existsSync(targetPath)) {
-    const st = lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
-      throw new ProtectError("path.symlink", `refusing to overwrite symlink "${targetPath}"`);
-    }
-  }
-  const tmpPath = join(dirname(targetPath), `.${basename(targetPath)}.pincullis-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  let fd: number | undefined;
+function readSafeProtectFile(filePath: string, rejectHardlinks = true): string {
   try {
-    fd = openSync(tmpPath, "wx", mode);
-    writeSync(fd, content, 0, "utf8");
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    if (process.platform !== "win32") chmodSync(tmpPath, mode);
-    hook?.(tmpPath);
-    renameSync(tmpPath, targetPath);
+    return safeReadFileNoFollow(filePath, { rejectHardlinks, allowDarwinSystemRoots: true });
   } catch (e) {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore close failure during cleanup */ }
+    if (e instanceof SafeFsError) {
+      if (e.rule === "path.symlink") throw new ProtectError("path.symlink", e.message);
+      if (e.rule === "path.hardlink" || e.rule === "path.toctou" || e.rule === "path.special") {
+        throw new ProtectError("path.inaccessible", e.message);
+      }
+      throw new ProtectError("path.inaccessible", e.message);
     }
-    try { unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+    throw e;
+  }
+}
+
+function atomicWriteFile(targetPath: string, content: string, mode: number, hook?: (tmpFile: string) => void): void {
+  try {
+    safeAtomicWriteNoFollow(targetPath, content, mode, {
+      rejectHardlinks: false,
+      allowDarwinSystemRoots: true,
+      hooks: hook ? { beforeAtomicRename: (tmpPath) => hook(tmpPath) } : undefined,
+    });
+  } catch (e) {
+    if (e instanceof SafeFsError) {
+      throw new ProtectError(e.rule === "path.symlink" ? "path.symlink" : "path.inaccessible", e.message);
+    }
     throw e;
   }
 }
@@ -504,9 +502,10 @@ function readVerifiedBackup(filePath: string, expectedConfigPath: string, expect
 
   let raw: string;
   try {
-    raw = readFileSync(filePath, "utf8");
+    raw = readSafeProtectFile(filePath, true);
   } catch (e) {
-    throw new ProtectError("backup.corrupted", `backup "${filePath}" cannot be read (${errorCode(e)})`);
+    if (e instanceof ProtectError && e.rule === "path.symlink") throw e;
+    throw new ProtectError("backup.corrupted", `backup "${filePath}" cannot be read (${errorMessage(e)})`);
   }
 
   let obj: Record<string, unknown>;
@@ -546,7 +545,7 @@ function readVerifiedBackup(filePath: string, expectedConfigPath: string, expect
 
 function readVerifiedReceipt(filePath: string, expectedConfigPath: string, expectedServerName: string): RestoreReceipt {
   assertOwnerOnlyMode(filePath, "restore receipt");
-  const raw = readFileSync(filePath, "utf8");
+  const raw = readSafeProtectFile(filePath, true);
   let obj: Record<string, unknown>;
   try {
     obj = parseSafeJsonObject(raw, filePath);
@@ -597,7 +596,7 @@ function loadServerBackupState(realConfigPath: string, serverName: string): {
         try {
           const st = lstatSync(full);
           if (st.isFile() && !st.isSymbolicLink()) {
-            const raw = JSON.parse(readFileSync(full, "utf8")) as { metadata?: { serverName?: string; configPath?: string } };
+            const raw = JSON.parse(readSafeProtectFile(full, true)) as { metadata?: { serverName?: string; configPath?: string } };
             if (raw?.metadata?.serverName === serverName && raw?.metadata?.configPath === realConfigPath) {
               backups.push({ filePath: full, bundle: readVerifiedBackup(full, realConfigPath, serverName) });
             }
@@ -615,7 +614,7 @@ function loadServerBackupState(realConfigPath: string, serverName: string): {
         try {
           const st = lstatSync(full);
           if (st.isFile() && !st.isSymbolicLink()) {
-            const raw = JSON.parse(readFileSync(full, "utf8")) as { serverName?: string; configPath?: string };
+            const raw = JSON.parse(readSafeProtectFile(full, true)) as { serverName?: string; configPath?: string };
             if (raw?.serverName === serverName && raw?.configPath === realConfigPath) {
               const receipt = readVerifiedReceipt(full, realConfigPath, serverName);
               receipts.set(receipt.backupId, receipt);
@@ -668,7 +667,7 @@ function checkLockForServer(manifest: Manifest, serverName: string): { locked: b
     throw new ProtectError("lock.invalid", `lockfile "${lpath}" is invalid: ${errorMessage(e)}`);
   }
   if (!Object.hasOwn(lock.servers, serverName)) return { locked: false };
-  const lp = launchProblem(lock, serverName, manifest.servers[serverName]);
+  const lp = launchProblem(lock, serverName, manifest.servers[serverName], manifest.dir);
   if (lp) {
     throw new ProtectError("lock.mismatch", `existing lockfile entry for "${serverName}" does not match launch: ${lp.message}`);
   }
@@ -687,7 +686,7 @@ export async function protect(options: ProtectOptions): Promise<ProtectResult> {
     throw new ProtectError("config.invalid-format", `configuration path "${realConfigPath}" is not a regular file`);
   }
   const configMode = configStat.mode & 0o777;
-  const originalConfigRaw = readFileSync(realConfigPath, "utf8");
+  const originalConfigRaw = readSafeProtectFile(realConfigPath, false);
   const originalConfigHash = sha256(originalConfigRaw);
   const doc = parseSafeJsonObject(originalConfigRaw, realConfigPath);
   const { map: serverMap } = locateServerMap(doc, realConfigPath);
@@ -848,7 +847,7 @@ export async function protect(options: ProtectOptions): Promise<ProtectResult> {
       throw new ProtectError("manifest.invalid", `manifest "${manifestTarget.real}" is not a regular file`);
     }
     originalManifestMode = mStat.mode & 0o777;
-    originalManifestRaw = readFileSync(manifestTarget.real, "utf8");
+    originalManifestRaw = readSafeProtectFile(manifestTarget.real, false);
     let existingManifest: Manifest;
     try {
       existingManifest = loadManifest(manifestTarget.real);
@@ -896,7 +895,7 @@ export async function protect(options: ProtectOptions): Promise<ProtectResult> {
 
   // Validate existing lockfile even when server is not yet in manifest.
   const lockFilePath = join(dirname(manifestTarget.real), "pincullis.lock.json");
-  const originalLockRaw = existsSync(lockFilePath) ? readFileSync(lockFilePath, "utf8") : null;
+  const originalLockRaw = existsSync(lockFilePath) ? readSafeProtectFile(lockFilePath, true) : null;
   const originalLockMode = existsSync(lockFilePath) ? (lstatSync(lockFilePath).mode & 0o777) : 0o600;
   if (originalLockRaw !== null && manifestExisted) {
     const existingManifest = loadManifest(manifestTarget.real);
@@ -977,7 +976,7 @@ export async function protect(options: ProtectOptions): Promise<ProtectResult> {
     }
 
     // TOCTOU check: ensure config file has not changed since we read and diffed it.
-    const reReadRaw = readFileSync(realConfigPath, "utf8");
+    const reReadRaw = readSafeProtectFile(realConfigPath, false);
     if (sha256(reReadRaw) !== originalConfigHash) {
       throw new ProtectError("config.concurrent-modification", `configuration file "${realConfigPath}" changed during operation; aborting`);
     }
@@ -1084,7 +1083,7 @@ export async function unprotect(options: UnprotectOptions): Promise<UnprotectRes
     throw new ProtectError("config.invalid-format", `configuration path "${realConfigPath}" is not a regular file`);
   }
   const configMode = configStat.mode & 0o777;
-  const currentConfigRaw = readFileSync(realConfigPath, "utf8");
+  const currentConfigRaw = readSafeProtectFile(realConfigPath, false);
   const currentConfigHash = sha256(currentConfigRaw);
   const doc = parseSafeJsonObject(currentConfigRaw, realConfigPath);
   const { map: serverMap } = locateServerMap(doc, realConfigPath);
@@ -1221,7 +1220,7 @@ export async function unprotect(options: UnprotectOptions): Promise<UnprotectRes
   }
 
   // TOCTOU check before writing restored config.
-  const reReadRaw = readFileSync(realConfigPath, "utf8");
+  const reReadRaw = readSafeProtectFile(realConfigPath, false);
   if (sha256(reReadRaw) !== currentConfigHash) {
     throw new ProtectError("config.concurrent-modification", `configuration file "${realConfigPath}" changed during operation; aborting`);
   }

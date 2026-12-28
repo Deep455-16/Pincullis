@@ -1,35 +1,61 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { safeReadFileNoFollow } from "./safefs.js";
 
 const scope = z.strictObject({ paths: z.array(z.string()).default([]), hosts: z.array(z.string()).default([]) });
+
+const argRuleSchema = z.strictObject({
+  type: z.enum(["string", "number", "boolean", "array", "object"]).optional(),
+  max_length: z.number().int().positive().max(1_048_576).optional(),
+  max_depth: z.number().int().positive().max(16).optional(),
+  pattern: z.string().optional(),
+  deny_patterns: z.array(z.string()).optional(),
+});
+
+const sandboxConfigSchema = z.strictObject({
+  mode: z.enum(["auto", "required", "off"]).default("auto"),
+  network: z.enum(["auto", "allow", "deny"]).default("auto"),
+  allow_read: z.array(z.string()).default([]),
+  allow_write: z.array(z.string()).default([]),
+  deny_read: z.array(z.string()).default([]),
+});
+
 const tool = z.strictObject({
   path_args: z.array(z.string()).default([]),
   url_args: z.array(z.string()).default([]),
-  args: z.array(z.string()).default([]), // other arguments that may be sent; contents are not checked
+  args: z.array(z.string()).default([]), // declared free-text/structured args (validated & inspected)
+  arg_rules: z.record(z.string(), argRuleSchema).optional(),
   allow: scope.prefault({}),
   deny: scope.prefault({}),
 });
+
 const server = z.strictObject({
   command: z.string(),
   args: z.array(z.string()).default([]),
   env_allow: z.array(z.string()).default([]),
+  sandbox: sandboxConfigSchema.optional(),
   tools: z.record(z.string(), tool).default({}),
 });
+
 const schema = z.strictObject({
   version: z.literal(1),
   default: z.literal("deny"),
   servers: z.record(z.string(), server),
 });
 
+export type ArgRule = z.infer<typeof argRuleSchema>;
+export type SandboxConfig = z.infer<typeof sandboxConfigSchema>;
 export type ToolPolicy = z.infer<typeof tool>;
 export type ServerConfig = z.infer<typeof server>;
 export type Manifest = z.infer<typeof schema> & { dir: string; file: string };
 
 export function loadManifest(file: string): Manifest {
-  const manifest = schema.parse(parse(readFileSync(file, "utf8")));
+  const resolved = resolve(file);
+  const raw = safeReadFileNoFollow(resolved, { allowDarwinSystemRoots: true });
+  const manifest = schema.parse(parse(raw));
   // Relative paths and server launches resolve against the manifest's folder.
-  const full = realpathSync(resolve(file));
+  const full = realpathSync(resolved);
   return { ...manifest, dir: dirname(full), file: full };
 }
