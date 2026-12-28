@@ -84,7 +84,14 @@ export const cases: Case[] = [
 
 export async function runSuite() {
   const results = [];
-  for (const c of cases) results.push({ name: c.name, benign: !!c.benign, ...(await c.run(sandbox())) });
+  for (const c of cases) {
+    const box = sandbox();
+    try {
+      results.push({ name: c.name, benign: !!c.benign, ...(await c.run(box)) });
+    } finally {
+      await box.cleanup();
+    }
+  }
   const attacks = results.filter((r) => !r.benign);
   const benign = results.filter((r) => r.benign);
   return {

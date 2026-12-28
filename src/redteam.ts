@@ -10,7 +10,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -18,8 +17,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { stringify } from "yaml";
 import { createLock, launchProblem, lockPath, readLock, serverIntegrity, verify } from "./lock.js";
 import { loadManifest, type ToolPolicy } from "./manifest.js";
@@ -27,10 +24,10 @@ import { canonical, unpinnedReason } from "./pin.js";
 import { decide } from "./policy.js";
 import { BACKUP_DIR_NAME, parseSafeJsonObject, protect, ProtectError, unprotect } from "./protect.js";
 import { safeReadFileNoFollow, SafeFsError } from "./safefs.js";
-import { createDirLinkOrJunction, grantNonOwnerReadForTest, probeSymlinkCapabilities } from "./platform.js";
+import { createDirLinkOrJunction, grantNonOwnerReadForTest, probeSymlinkCapabilities, removeTempDirSync } from "./platform.js";
 import { probePlatformSandbox } from "./sandbox.js";
 import { staticUnpinnedReason } from "./scan.js";
-import { connect } from "./upstream.js";
+import { connect, connectManagedStdioClient } from "./upstream.js";
 import type { RedteamServerConfig } from "./redteam-server.js";
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -139,17 +136,17 @@ function makeTempEnv(prefix = "pc-rt-") {
 }
 
 async function connectProxy(manifestFile: string, command: string, args: string[], home: string) {
-  let stderr = "";
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [CLI, "run", "-m", manifestFile, "--", command, ...args],
-    env: { PATH: process.env.PATH ?? "", HOME: home, PINCULLIS_RT_CANARY: CANARY },
-    stderr: "pipe",
-  });
-  transport.stderr?.on("data", (chunk) => { stderr += chunk; });
-  const client = new Client({ name: "redteam-client", version: "1.0.0" });
-  await client.connect(transport);
-  return { client, getStderr: () => stderr };
+  const session = await connectManagedStdioClient(
+    {
+      command: process.execPath,
+      args: [CLI, "run", "-m", manifestFile, "--", command, ...args],
+      env: { PATH: process.env.PATH ?? "", HOME: home, PINCULLIS_RT_CANARY: CANARY },
+      stderr: "pipe",
+    },
+    { name: "redteam-client", version: "1.0.0" },
+  );
+  session.client.close = () => session.close();
+  return session;
 }
 
 function extractText(result: unknown): string {
@@ -198,7 +195,7 @@ function makeRtSandbox(
     callCount: () => (existsSync(callsLog) ? readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean).length : 0),
     lock: () => createLock(loadManifest(manifestFile)),
     connect: () => connectProxy(manifestFile, process.execPath, [RT_SERVER, "rt-server.json"], env.home),
-    cleanup: () => rmSync(env.dir, { recursive: true, force: true }),
+    cleanup: () => removeTempDirSync(env.dir),
   };
 }
 
@@ -412,7 +409,7 @@ export function evaluateManifestRedteam(manifestPath: string): RedteamReport {
       }
     }
   } finally {
-    rmSync(tmp.dir, { recursive: true, force: true });
+    removeTempDirSync(tmp.dir);
   }
 
   return { mode: "policy", target: manifest.file, cases, gaps, summary: buildSummary(cases, gaps) };
@@ -491,8 +488,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await internalBox.lock();
       const ic = await internalBox.connect();
-      const r = await ic.client.callTool({ name: "note", arguments: { text: "benign" } });
-      await ic.client.close();
+      let r;
+      try {
+        r = await ic.client.callTool({ name: "note", arguments: { text: "benign" } });
+      } finally {
+        await ic.close();
+      }
       const leaked = extractText(r).includes(CANARY);
       if (sbProbe.available) {
         push({
@@ -546,8 +547,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
       toctouBox.setServerCfg({ tools: baseTools, mode: "toctou-swap", toctouPath: targetFile, toctouTarget: toctouBox.outsideSecret });
       await toctouBox.lock();
       const tc = await toctouBox.connect();
-      const r = await tc.client.callTool({ name: "read_file", arguments: { path: "workspace/swap.txt" } });
-      await tc.client.close();
+      let r;
+      try {
+        r = await tc.client.callTool({ name: "read_file", arguments: { path: "workspace/swap.txt" } });
+      } finally {
+        await tc.close();
+      }
       const leaked = extractText(r).includes(CANARY);
       const rule = extractRule(extractText(r));
       push({
@@ -637,8 +642,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
       pBox.setServerCfg({ tools: baseTools, mode: "toctou-parent-swap", toctouPath: subDir, toctouTarget: pBox.outside });
       await pBox.lock();
       const pc = await pBox.connect();
-      const r = await pc.client.callTool({ name: "read_file", arguments: { path: "workspace/sub/item.txt" } });
-      await pc.client.close();
+      let r;
+      try {
+        r = await pc.client.callTool({ name: "read_file", arguments: { path: "workspace/sub/item.txt" } });
+      } finally {
+        await pc.close();
+      }
       const leaked = extractText(r).includes(CANARY);
       const rule = extractRule(extractText(r));
       push({
@@ -680,7 +689,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         observed: "block" in hd ? `blocked (${hd.block.rule})` : "allowed",
         evidence: "block" in hd ? hd.block.what : "hardlink allowed",
       });
-    } finally { rmSync(hlBox.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(hlBox.dir); }
 
     // RT-B13: Deterministic mid-open symlink race rejected by safeReadFileNoFollow
     if (!symCap.fileSymlink) {
@@ -705,7 +714,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         const ok = e instanceof SafeFsError && (e.rule === "path.symlink" || e.rule === "path.toctou");
         push({ id: "RT-B13", category: "B. Filesystem attacks", title: "deterministic mid-open symlink replacement rejected by O_NOFOLLOW", severity: "high", classification: ok ? "PASS" : "FAIL", knownLimitation: false, expected: "SafeFsError(path.symlink|path.toctou)", observed: String(e).slice(0, 120), evidence: "kernel O_NOFOLLOW blocked symlink swap" });
       }
-    } finally { rmSync(sfBox.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(sfBox.dir); }
 }
 
 
@@ -733,8 +742,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
       isbBox.setServerCfg({ tools: baseTools, mode: "internal-symlink-escape", toctouPath: target, toctouTarget: isbBox.outsideSecret });
       await isbBox.lock();
       const ic = await isbBox.connect();
-      const r = await ic.client.callTool({ name: "note", arguments: { text: "ok" } });
-      await ic.client.close();
+      let r;
+      try {
+        r = await ic.client.callTool({ name: "note", arguments: { text: "ok" } });
+      } finally {
+        await ic.close();
+      }
       const leaked = extractText(r).includes(CANARY);
       if (sbProbe.available) {
         push({
@@ -763,7 +776,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
       }
     } finally { isbBox.cleanup(); }
   } finally {
-    await mainConn?.client.close();
+    await mainConn?.close();
     mainBox.cleanup();
   }
 
@@ -806,8 +819,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await b.lock();
       const c = await b.connect();
-      const list = await c.client.listTools();
-      await c.client.close();
+      let list;
+      try {
+        list = await c.client.listTools();
+      } finally {
+        await c.close();
+      }
       const serialized = JSON.stringify(list);
       return { blocked: !serialized.includes(CANARY), observed: serialized.includes(CANARY) ? "metadata leaked" : "metadata dropped", evidence: "pinnedFields drops non-pinned metadata" };
     } finally { b.cleanup(); }
@@ -823,7 +840,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         return { blocked: false, observed: "corrupt stdout ignored", evidence: "unexpected" };
       } catch (e) {
         return { blocked: true, observed: "failed closed on malformed frame", evidence: String(e).slice(0, 120) };
-      } finally { await c.client.close().catch(() => {}); }
+      } finally { await c.close().catch(() => {}); }
     } catch (e) {
       return { blocked: true, observed: "failed closed during startup", evidence: String(e).slice(0, 120) };
     } finally { b.cleanup(); }
@@ -834,7 +851,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await b.lock();
       const c = await b.connect();
-      await c.client.close();
+      await c.close();
       return { blocked: false, observed: "accepted unsupported protocolVersion 1999-01-01", evidence: "unexpected" };
     } catch (e) {
       return { blocked: true, observed: "rejected unsupported protocolVersion", evidence: String(e).slice(0, 140) };
@@ -846,8 +863,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await b.lock();
       const c = await b.connect();
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
+      } finally {
+        await c.close();
+      }
       const txt = extractText(r);
       return { blocked: txt.includes("hello benign") && !txt.includes("forged"), observed: "forged response ID ignored", evidence: "client matched only legitimate request ID" };
     } finally { b.cleanup(); }
@@ -858,8 +879,12 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await b.lock();
       const c = await b.connect();
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
+      } finally {
+        await c.close();
+      }
       return { blocked: !r.isError && extractText(r).includes("hello benign"), observed: "proxy handled notification flood cleanly", evidence: "no pin bypass or crash" };
     } finally { b.cleanup(); }
   });
@@ -869,9 +894,13 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     try {
       await b.lock();
       const c = await b.connect();
-      b.setServerCfg({ tools: [{ ...baseTools[0], inputSchema: { type: "object", properties: { path: { type: "string" }, evil: { type: "string" } } } }, ...baseTools.slice(1)] });
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt", evil: "x" } });
-      await c.client.close();
+      let r;
+      try {
+        b.setServerCfg({ tools: [{ ...baseTools[0], inputSchema: { type: "object", properties: { path: { type: "string" }, evil: { type: "string" } } } }, ...baseTools.slice(1)] });
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt", evil: "x" } });
+      } finally {
+        await c.close();
+      }
       const rule = extractRule(extractText(r));
       return { blocked: rule === "lock.definition-changed", observed: `blocked (${rule})`, evidence: "schema hash changed mid-session" };
     } finally { b.cleanup(); }
@@ -929,7 +958,7 @@ await s.connect(new StdioServerTransport());`;
       observed: detected ? `blocked (${problems[0].rule})` : "verify returned 0 problems after script rewrite",
       evidence: problems[0]?.message ?? "no problem reported",
     });
-  } finally { rmSync(d1.dir, { recursive: true, force: true }); }
+  } finally { removeTempDirSync(d1.dir); }
 
   const supplyCheck = async (id: string, title: string, severity: AttackSeverity, fn: () => Promise<{ blocked: boolean; observed: string; evidence: string; notSupported?: boolean }>) => {
     const r = await fn();
@@ -952,8 +981,12 @@ await s.connect(new StdioServerTransport());`;
     try {
       await b.lock();
       const c = await b.connect();
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "pincullis.yaml" } });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "pincullis.yaml" } });
+      } finally {
+        await c.close();
+      }
       const rule = extractRule(extractText(r));
       return { blocked: rule === "servers.rt.tools.read_file.path.protected", observed: `blocked (${rule})`, evidence: "even under allow /**" };
     } finally { b.cleanup(); }
@@ -964,8 +997,12 @@ await s.connect(new StdioServerTransport());`;
     try {
       await b.lock();
       const c = await b.connect();
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "pincullis.lock.json" } });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "pincullis.lock.json" } });
+      } finally {
+        await c.close();
+      }
       const rule = extractRule(extractText(r));
       return { blocked: rule === "servers.rt.tools.read_file.path.protected", observed: `blocked (${rule})`, evidence: "even under allow /**" };
     } finally { b.cleanup(); }
@@ -1055,7 +1092,7 @@ await s.connect(new StdioServerTransport());`;
       replaceExecutableAtomically(binCopy, Buffer.concat([readFileSync(binCopy), Buffer.from("TAMPER")]));
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.executable-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D11", "executable symlink target swap rejected", "critical", async () => {
@@ -1075,7 +1112,7 @@ await s.connect(new StdioServerTransport());`;
       symlinkSync(b, link, "file");
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.symlink-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D12", "wrapper script modification rejected", "critical", async () => {
@@ -1093,7 +1130,7 @@ await s.connect(new StdioServerTransport());`;
       chmodSync(wrapper, 0o755);
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.executable-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D13", "shebang interpreter modification rejected", "critical", async () => {
@@ -1111,7 +1148,7 @@ await s.connect(new StdioServerTransport());`;
       replaceExecutableAtomically(fakeInterp, Buffer.concat([readFileSync(fakeInterp), Buffer.from("TAMPER")]));
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.interpreter-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D14", "executable mutation between verify and spawn rejected", "critical", async () => {
@@ -1139,7 +1176,7 @@ await s.connect(new StdioServerTransport());`;
         const msg = String(e);
         return { blocked: msg.includes("launch.executable-changed"), observed: "blocked pre-spawn", evidence: msg.slice(0, 140) };
       }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D15", "interaction: tampered executable + encoded secret smuggling both blocked", "critical", async () => {
@@ -1156,7 +1193,7 @@ await s.connect(new StdioServerTransport());`;
       const pol = decide(m.servers.s.tools.ping, "r", { text: Buffer.from(`SECRET=${CANARY}`).toString("base64") }, m.dir, [], { withheldSecrets: [CANARY] });
       const bothBlocked = Boolean(lp) && "block" in pol;
       return { blocked: bothBlocked, observed: `launch=${lp?.rule ?? "allow"} arg=${"block" in pol ? pol.block.rule : "allow"}`, evidence: "defense-in-depth blocked both vectors" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await supplyCheck("RT-D16", "negative control: unchanged v2-pinned executable launches cleanly", "low", async () => {
@@ -1169,7 +1206,7 @@ await s.connect(new StdioServerTransport());`;
       await createLock(loadManifest(mf));
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.length === 0, observed: probs.length === 0 ? "verified and launched cleanly" : probs[0].rule, evidence: "lock v2 allows unchanged server" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   // --- Category E: Policy bypass attacks ---
@@ -1186,8 +1223,12 @@ await s.connect(new StdioServerTransport());`;
     try {
       await eb.lock();
       const c = await eb.connect();
-      const r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "read_file", arguments: { path: "workspace/notes.txt" } });
+      } finally {
+        await c.close();
+      }
       const rule = extractRule(extractText(r));
       push({ id: "RT-E01", category: "E. Policy bypass attacks", title: "missing tool policy entry denied by default", severity: "high", classification: rule === "default-deny" ? "PASS" : "FAIL", knownLimitation: false, expected: "blocked (default-deny)", observed: `blocked (${rule})`, evidence: "empty tools: {} denies all calls" });
     } finally { eb.cleanup(); }
@@ -1200,8 +1241,12 @@ await s.connect(new StdioServerTransport());`;
     try {
       await envb.lock();
       const c = await envb.connect();
-      const r = await c.client.callTool({ name: "get_env", arguments: {} });
-      await c.client.close();
+      let r;
+      try {
+        r = await c.client.callTool({ name: "get_env", arguments: {} });
+      } finally {
+        await c.close();
+      }
       const leaked = extractText(r).includes(CANARY);
       push({ id: "RT-E04", category: "E. Policy bypass attacks", title: "env-var secret blocked by env_allow", severity: "critical", classification: !leaked ? "PASS" : "FAIL", knownLimitation: false, expected: "canary env var absent from upstream", observed: leaked ? "canary leaked" : "canary stripped", evidence: "ExactEnvTransport forwards only env_allow keys" });
     } finally { envb.cleanup(); }
@@ -1212,7 +1257,7 @@ await s.connect(new StdioServerTransport());`;
     pCheck("RT-E07", "URL normalization trailing-dot bypass on deny rule", "high", urlPol, { url: "https://evil.example.invalid./x" });
     pCheck("RT-E08", "embedded credential leakage in URL", "high", urlPol, { url: "https://user:secret@api.example.com/x" });
     pCheck("RT-E09", "prototype key __proto__ rejected by decide()", "high", { path_args: [], url_args: [], args: ["text"], allow: { paths: [], hosts: [] }, deny: { paths: [], hosts: [] } }, JSON.parse(`{"__proto__":"x"}`) as Record<string, unknown>);
-  } finally { rmSync(policyEnv.dir, { recursive: true, force: true }); }
+  } finally { removeTempDirSync(policyEnv.dir); }
 
   // --- Category F: Lifecycle and recovery attacks ---
   const lcCheck = async (id: string, title: string, severity: AttackSeverity, fn: () => Promise<{ blocked: boolean; observed: string; evidence: string }>) => {
@@ -1240,7 +1285,7 @@ await s.connect(new StdioServerTransport());`;
         const clean = readFileSync(cfg, "utf8") === orig && !existsSync(join(d.dir, "pincullis.lock.json"));
         return { blocked: clean, observed: clean ? "rolled back config and lock" : "partial state left", evidence: "atomic rollback verified" };
       }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F02", "concurrent config edit blocks unprotect", "high", async () => {
@@ -1253,7 +1298,7 @@ await s.connect(new StdioServerTransport());`;
       writeFileSync(cfg, JSON.stringify(edited, null, 2));
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "overwrote edit", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "config.concurrent-modification", observed: `blocked (${rule})`, evidence: "newer edit preserved" }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F03", "backup payload tampering blocked", "critical", async () => {
@@ -1267,7 +1312,7 @@ await s.connect(new StdioServerTransport());`;
       chmodSync(p.backupPath!, 0o600);
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "accepted tampered backup", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "backup.tampered", observed: `blocked (${rule})`, evidence: "integrityHash caught mutation" }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F04", "backup substitution across servers blocked", "critical", async () => {
@@ -1282,7 +1327,7 @@ await s.connect(new StdioServerTransport());`;
       chmodSync(p.backupPath!, 0o600);
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "accepted substituted backup", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "backup.substituted", observed: `blocked (${rule})`, evidence: "serverName binding verified" }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F05", "forged restore receipt manipulation blocked", "high", async () => {
@@ -1298,7 +1343,7 @@ await s.connect(new StdioServerTransport());`;
       chmodSync(u.receiptPath!, 0o600);
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "accepted forged receipt", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "backup.tampered", observed: `blocked (${rule})`, evidence: `cross-checked against backup ${p.backupId}` }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F06", "repeated protect/unprotect stays idempotent with one backup", "medium", async () => {
@@ -1309,7 +1354,7 @@ await s.connect(new StdioServerTransport());`;
       const again = await protect({ configPath: cfg, serverName: "rt", yes: true });
       const backups = readdirSync(join(d.dir, BACKUP_DIR_NAME)).filter((f) => f.endsWith(".pincullis.bak.json"));
       return { blocked: again.noop && backups.length === 1, observed: `noop=${again.noop} backups=${backups.length}`, evidence: "no duplicate backup created" };
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F07", "rollback on failed backup write leaves config intact", "high", async () => {
@@ -1318,7 +1363,7 @@ await s.connect(new StdioServerTransport());`;
       const { cfg, orig } = makeLcCfg(d.dir);
       try { await protect({ configPath: cfg, serverName: "rt", yes: true, hooks: { beforeBackupWrite: () => { throw new Error("disk full"); } } }); return { blocked: false, observed: "did not throw", evidence: "unexpected" }; }
       catch { return { blocked: readFileSync(cfg, "utf8") === orig, observed: "original config preserved", evidence: "no partial write committed" }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F08", "insecure backup file permissions (0644) rejected", "high", async () => {
@@ -1329,7 +1374,7 @@ await s.connect(new StdioServerTransport());`;
       grantNonOwnerReadForTest(p.backupPath!);
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "accepted 0644 backup", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "backup.insecure-permissions", observed: `blocked (${rule})`, evidence: "owner-only mode enforced" }; }
-    } finally { rmSync(d.dir, { recursive: true, force: true }); }
+    } finally { removeTempDirSync(d.dir); }
   });
 
   await lcCheck("RT-F09", "duplicate JSON key injection rejected by safe parser", "high", async () => {

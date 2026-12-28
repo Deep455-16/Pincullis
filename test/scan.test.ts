@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
+import { denyReadAccessForTest, removeTempDirSync, restoreReadAccessForTest } from "../src/platform.js";
 import { formatScanReport, scan, scanExitCode, staticUnpinnedReason } from "../src/scan.js";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 
@@ -24,8 +25,7 @@ function makeTmp(prefix = "pc-scan-"): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
+    removeTempDirSync(tempDirs.pop()!);
   }
 });
 
@@ -189,15 +189,15 @@ describe("scan discovery and client formats", () => {
     const lockedSub = join(dir, "locked-sub");
     mkdirSync(lockedSub);
     writeFileSync(lockedFile, JSON.stringify({ mcpServers: {} }));
-    chmodSync(lockedFile, 0o000);
-    chmodSync(lockedSub, 0o000);
+    denyReadAccessForTest(lockedFile);
+    denyReadAccessForTest(lockedSub);
     try {
       const report = await scan([dir]);
       expect(report.findings.filter((f) => f.rule === "config.inaccessible").length).toBeGreaterThanOrEqual(2);
       expect(scanExitCode(report)).toBe(1);
     } finally {
-      chmodSync(lockedFile, 0o644);
-      chmodSync(lockedSub, 0o755);
+      restoreReadAccessForTest(lockedFile, 0o644);
+      restoreReadAccessForTest(lockedSub, 0o755);
     }
   });
 });

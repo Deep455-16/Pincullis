@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { verifyOwnerOnlyPermissions } from "../src/platform.js";
+import { applyOwnerOnlyPermissions, grantNonOwnerReadForTest, removeTempDirSync, verifyOwnerOnlyPermissions } from "../src/platform.js";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
@@ -39,7 +39,7 @@ function makeTmp(prefix = "pc-protect-"): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeTempDirSync(tempDirs.pop()!);
   }
 });
 
@@ -357,9 +357,9 @@ describe("unprotect lifecycle", () => {
 
     // 4. Overly permissive backup file -> backup.insecure-permissions
     writeFileSync(bPath, validRaw);
-    chmodSync(bPath, 0o644);
+    grantNonOwnerReadForTest(bPath);
     await expectProtectRule(() => unprotect({ configPath: cfg, serverName: "files", yes: true }), "backup.insecure-permissions");
-    chmodSync(bPath, 0o600);
+    applyOwnerOnlyPermissions(bPath, 0o600, false);
 
     // 5. Missing backup -> backup.missing
     rmSync(bPath);

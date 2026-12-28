@@ -9,7 +9,6 @@ import {
   mkdtempSync,
   openSync,
   realpathSync,
-  rmSync,
   statSync,
   writeSync,
 } from "node:fs";
@@ -17,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ServerConfig } from "./manifest.js";
-import { applyOwnerOnlyPermissions } from "./platform.js";
+import { applyOwnerOnlyPermissions, removeTempDirSync } from "./platform.js";
 import { safeReadFileBufferNoFollow } from "./safefs.js";
 
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
@@ -528,8 +527,9 @@ export function prepareVerifiedExecution(
 
   const cleanup = () => {
     if (stagedDir) {
-      try { rmSync(stagedDir, { recursive: true, force: true }); } catch { /* ignore cleanup error */ }
+      const dir = stagedDir;
       stagedDir = undefined;
+      try { removeTempDirSync(dir); } catch { /* best-effort staged binary cleanup */ }
     }
   };
 

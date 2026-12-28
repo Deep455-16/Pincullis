@@ -21,14 +21,20 @@ jobs:
       - run: npm ci --engine-strict
       - run: npm run lint
       - run: npm run build
-      - name: P7 dedicated tests
+      - name: Report tests and lifecycle regressions
+        run: npx vitest run test/report.test.ts
+      - name: P7 and P6 dedicated tests
         run: npx vitest run test/p7-detection.test.ts test/p6-hardening.test.ts
       - name: P8 unit tests
         run: npx vitest run test/p8.test.ts
       - name: P8 integration tests
         run: npx vitest run test/p8-integration.test.ts
-      - name: P7 red-team
+      - name: Protect ACL and scan inaccessible-file regressions
+        run: npx vitest run test/protect.test.ts test/scan.test.ts
+      - name: P7/P4/P6 red-team suite
         run: npm run redteam
+      - name: Platform capabilities report
+        run: node dist/cli.js platform
       - name: P7/P8 manifest verification
         run: node dist/cli.js verify -m examples/pincullis.yaml
       - name: P7/P8 complete suite

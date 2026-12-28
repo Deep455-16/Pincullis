@@ -37,6 +37,9 @@ const send = (msg: unknown) => process.stdout.write(serializeMessage(msg as Para
 const buffer = new ReadBuffer();
 let callCount = 0;
 
+process.stdin.on("end", () => process.exit(0));
+process.stdin.on("close", () => process.exit(0));
+
 process.stdin.on("data", (chunk: Buffer) => {
   buffer.append(chunk);
   for (let msg = buffer.readMessage(); msg; msg = buffer.readMessage()) {

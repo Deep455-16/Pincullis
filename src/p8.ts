@@ -213,14 +213,19 @@ export class P8Authorizer {
     if (this.config.mode === "off") return;
     const key = this.auditKey();
     this.acquireInstanceGuard();
-    withP8AuditLock(this.auditFile, () => {
-      const text = existsSync(this.auditFile) ? readFileSync(this.auditFile, "utf8") : "";
-      const v = verifyP8AuditLog(text, key);
-      if (!v.ok) throw new Error(`P8 audit log verification failed: ${v.problem}`);
-      verifyP8Checkpoint(text, key, `${this.auditFile}.checkpoint.json`);
-      // Opening/appending (including a zero-byte probe) establishes that the destination is usable.
-      safeAppendAuditNoFollow(this.auditFile, "");
-    });
+    try {
+      withP8AuditLock(this.auditFile, () => {
+        const text = existsSync(this.auditFile) ? readFileSync(this.auditFile, "utf8") : "";
+        const v = verifyP8AuditLog(text, key);
+        if (!v.ok) throw new Error(`P8 audit log verification failed: ${v.problem}`);
+        verifyP8Checkpoint(text, key, `${this.auditFile}.checkpoint.json`);
+        // Opening/appending (including a zero-byte probe) establishes that the destination is usable.
+        safeAppendAuditNoFollow(this.auditFile, "");
+      });
+    } catch (e) {
+      this.close();
+      throw e;
+    }
   }
 
   private acquireInstanceGuard(): void {

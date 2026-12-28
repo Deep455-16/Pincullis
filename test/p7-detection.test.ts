@@ -2,9 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import {
   DetectionEngine,
@@ -17,8 +15,23 @@ import {
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
 import { decide } from "../src/policy.js";
-import { createProcessObserver, descendantsOf, detectCapabilities, parsePosixPs, parseWindowsProcessCsv, windowsSddlPrincipalAllowed } from "../src/platform.js";
+import {
+  applyOwnerOnlyPermissions,
+  createProcessObserver,
+  descendantsOf,
+  detectCapabilities,
+  enableInheritanceForTest,
+  grantNonOwnerReadForTest,
+  parsePosixPs,
+  parseWindowsProcessCsv,
+  parseWindowsSddlAllowSids,
+  removeTempDirSync,
+  verifyOwnerOnlyPermissions,
+  WindowsCimObserver,
+  windowsSddlPrincipalAllowed,
+} from "../src/platform.js";
 import { probePlatformSandbox } from "../src/sandbox.js";
+import { connectManagedStdioClient, type ManagedStdioSession } from "../src/upstream.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const RT_SERVER = fileURLToPath(new URL("../dist/redteam-server.js", import.meta.url));
@@ -173,16 +186,133 @@ describe("P7 process monitoring (platform-independent logic)", () => {
 });
 
 describe("P7 Windows ACL principal handling", () => {
-  it("allows icacls LA alias only for a verified RID 500 owner", () => {
+  it("allows icacls LA alias only for a verified domain/machine RID 500 owner", () => {
     expect(windowsSddlPrincipalAllowed("S-1-5-21-1-2-500", "LA")).toBe(true);
+    expect(windowsSddlPrincipalAllowed("S-1-5-21-1-2-3-500", "LA")).toBe(true);
     expect(windowsSddlPrincipalAllowed("S-1-5-21-1-2-1001", "LA")).toBe(false);
+    expect(windowsSddlPrincipalAllowed("S-1-5-500", "LA")).toBe(false);
+    expect(windowsSddlPrincipalAllowed("not-a-sid", "LA")).toBe(false);
   });
 
-  it("rejects arbitrary principals and known owner principals remain allowed", () => {
+  it("rejects arbitrary principals and keeps known owner principals allowed", () => {
     const owner = "S-1-5-21-1-2-1001";
-    expect(windowsSddlPrincipalAllowed(owner, "WD")).toBe(false);
+    for (const bad of ["WD", "BU", "AU", "LG", "BG", "IU", "S-1-1-0", "S-1-5-32-545"]) {
+      expect(windowsSddlPrincipalAllowed(owner, bad)).toBe(false);
+    }
     expect(windowsSddlPrincipalAllowed(owner, owner)).toBe(true);
     expect(windowsSddlPrincipalAllowed(owner, "SY")).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "S-1-5-18")).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "BA")).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "S-1-5-32-544")).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "OW")).toBe(true);
+    expect(windowsSddlPrincipalAllowed(owner, "CO")).toBe(true);
+    expect(windowsSddlPrincipalAllowed("invalid", "SY")).toBe(false);
+  });
+
+  it("parses protected SDDL DACLs and fails closed on unprotected, callback, null, empty, or malformed DACLs", () => {
+    const protectedOk = parseWindowsSddlAllowSids("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-1-2-1001)");
+    expect(protectedOk.ok).toBe(true);
+    expect(protectedOk.allowSids).toEqual(["SY", "BA", "S-1-5-21-1-2-1001"]);
+
+    const unprotected = parseWindowsSddlAllowSids("D:AI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-1001)");
+    expect(unprotected.ok).toBe(false);
+    expect(unprotected.reason).toMatch(/inheritance|P flag/i);
+
+    const noFlags = parseWindowsSddlAllowSids("D:(A;;FA;;;SY)");
+    expect(noFlags.ok).toBe(false);
+
+    const callbackAce = parseWindowsSddlAllowSids("D:P(XA;;FA;;;WD)");
+    expect(callbackAce.ok).toBe(true);
+    expect(callbackAce.allowSids).toEqual(["WD"]);
+
+    expect(parseWindowsSddlAllowSids("").ok).toBe(false);
+    expect(parseWindowsSddlAllowSids("NO_ACCESS_CONTROL").ok).toBe(false);
+    expect(parseWindowsSddlAllowSids("O:SYG:SY").ok).toBe(false);
+    expect(parseWindowsSddlAllowSids("D:P").ok).toBe(false);
+    expect(parseWindowsSddlAllowSids("D:P(A;bad)").ok).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32")("enforces and verifies native Windows owner-only ACLs and rejects grants and inheritance", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-winacl-")));
+    const file = join(dir, "secret.txt");
+    try {
+      writeFileSync(file, "owner-only");
+      applyOwnerOnlyPermissions(file, 0o600, false);
+      expect(verifyOwnerOnlyPermissions(file)).toEqual({ ok: true });
+
+      grantNonOwnerReadForTest(file);
+      const granted = verifyOwnerOnlyPermissions(file);
+      expect(granted.ok).toBe(false);
+      if (!granted.ok) expect(granted.reason).toMatch(/non-owner/i);
+
+      applyOwnerOnlyPermissions(file, 0o600, false);
+      expect(verifyOwnerOnlyPermissions(file)).toEqual({ ok: true });
+
+      enableInheritanceForTest(file);
+      const inherited = verifyOwnerOnlyPermissions(file);
+      expect(inherited.ok).toBe(false);
+
+      applyOwnerOnlyPermissions(file, 0o600, false);
+      expect(verifyOwnerOnlyPermissions(file)).toEqual({ ok: true });
+    } finally {
+      removeTempDirSync(dir);
+    }
+  });
+});
+
+describe("P7 WindowsCimObserver resilience and safety", () => {
+  const mkRes = (over: Record<string, unknown> = {}) => ({
+    pid: 1234,
+    output: ["", "", ""],
+    stdout: "",
+    stderr: "",
+    status: 0,
+    signal: null,
+    ...over,
+  });
+
+  it("uses ignore stdin and -InputFormat None on PowerShell and parses valid rows", () => {
+    let seenArgs: string[] = [];
+    let seenStdio: unknown;
+    const obs = new WindowsCimObserver({
+      existsFn: () => false,
+      execFn: (_cmd, args, opts) => {
+        seenArgs = args;
+        seenStdio = opts.stdio;
+        return mkRes({ stdout: '"4","0","System"\r\n"100","4","node.exe"\r\n' });
+      },
+    });
+    const list = obs.snapshot();
+    expect(list).toEqual([{ pid: 4, ppid: 0, name: "System" }, { pid: 100, ppid: 4, name: "node.exe" }]);
+    expect(seenArgs).toContain("-InputFormat");
+    expect(seenArgs).toContain("None");
+    expect(Array.isArray(seenStdio) ? seenStdio[0] : seenStdio).toBe("ignore");
+  });
+
+  it("fails explicitly on timeout, non-zero exit, malformed CSV, and empty output", () => {
+    const timedOut = new WindowsCimObserver({
+      existsFn: () => false,
+      execFn: () => mkRes({ error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }), status: null, signal: "SIGKILL" }),
+    });
+    expect(() => timedOut.snapshot()).toThrow(/ETIMEDOUT/);
+
+    const failed = new WindowsCimObserver({
+      existsFn: () => false,
+      execFn: () => mkRes({ status: 1, stderr: "CIM access denied" }),
+    });
+    expect(() => failed.snapshot()).toThrow(/exit 1.*CIM access denied/);
+
+    const malformed = new WindowsCimObserver({
+      existsFn: () => false,
+      execFn: () => mkRes({ stdout: "not,valid,csv\nstill-bad\n" }),
+    });
+    expect(() => malformed.snapshot()).toThrow(/no valid process rows/i);
+
+    const empty = new WindowsCimObserver({
+      existsFn: () => false,
+      execFn: () => mkRes({ stdout: "" }),
+    });
+    expect(() => empty.snapshot()).toThrow(/no valid process rows/i);
   });
 });
 
@@ -266,8 +396,21 @@ describe("P7 platform capabilities and fail-closed behaviour", () => {
 });
 
 describe("P7 gateway end-to-end (real MCP proxy, real upstream process)", () => {
+  const activeSessions: ManagedStdioSession[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (activeSessions.length > 0) {
+      await activeSessions.pop()!.close().catch(() => {});
+    }
+    while (tempDirs.length > 0) {
+      removeTempDirSync(tempDirs.pop()!);
+    }
+  });
+
   async function gateway(detection: Record<string, unknown>) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-p7-")));
+    tempDirs.push(dir);
     mkdirSync(join(dir, "ws"));
     writeFileSync(join(dir, "ws", "a.txt"), "hello");
     writeFileSync(join(dir, "rt-server.json"), JSON.stringify({
@@ -282,14 +425,17 @@ describe("P7 gateway end-to-end (real MCP proxy, real upstream process)", () => 
       detection,
     }));
     await createLock(loadManifest(mf));
-    const client = new Client({ name: "t", version: "1" });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "run", "-m", mf, "--", process.execPath, RT_SERVER, "rt-server.json"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, stderr: "ignore" }));
-    return { dir, client };
+    const session = await connectManagedStdioClient(
+      { command: process.execPath, args: [CLI, "run", "-m", mf, "--", process.execPath, RT_SERVER, "rt-server.json"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, stderr: "pipe" },
+      { name: "t", version: "1" },
+    );
+    activeSessions.push(session);
+    return { dir, client: session.client, close: () => session.close() };
   }
   const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]?.text) ?? "";
 
   it("allows legitimate calls, blocks probing at the detection layer, and writes verifiable evidence without argument contents", async () => {
-    const { dir, client } = await gateway({ denied_repeat: { threshold: 2 }, mutation: { threshold: 99 }, block_score: 40, terminate_score: 500 });
+    const { dir, client, close } = await gateway({ denied_repeat: { threshold: 2 }, mutation: { threshold: 99 }, block_score: 40, terminate_score: 500 });
     try {
       expect(text(await client.callTool({ name: "read_file", arguments: { path: "ws/a.txt" } }))).not.toContain("BLOCKED");
       const secretPath = "/etc/hunter2-sk-ABCDEFGHIJKLMNOPQRSTUV";
@@ -302,7 +448,7 @@ describe("P7 gateway end-to-end (real MCP proxy, real upstream process)", () => 
       // risk score now >= block_score: even a legitimate call is refused (fail closed).
       expect(text(await client.callTool({ name: "read_file", arguments: { path: "ws/a.txt" } }))).toContain("detect.session-risk");
     } finally {
-      await client.close();
+      await close();
     }
     const log = readFileSync(join(dir, "pincullis.detections.jsonl"), "utf8");
     expect(verifyEvidenceLog(log).ok).toBe(true);
@@ -312,37 +458,39 @@ describe("P7 gateway end-to-end (real MCP proxy, real upstream process)", () => 
   });
 
   it("without a detection block, runs in monitor mode: evidence is recorded but P6 behaviour is unchanged", async () => {
-    const { dir, client } = await gateway(undefined as unknown as Record<string, unknown>);
+    const { dir, client, close } = await gateway(undefined as unknown as Record<string, unknown>);
     try {
       for (let i = 0; i < 8; i++) expect(text(await client.callTool({ name: "read_file", arguments: { path: `/nope${i}` } }))).toContain("allow.paths");
       expect(text(await client.callTool({ name: "read_file", arguments: { path: "ws/a.txt" } }))).not.toContain("BLOCKED");
     } finally {
-      await client.close();
+      await close();
     }
     expect(verifyEvidenceLog(readFileSync(join(dir, "pincullis.detections.jsonl"), "utf8")).ok).toBe(true);
   });
 
   it("refuses to continue when the evidence log has been tampered with (fail closed at startup)", async () => {
-    const { dir, client } = await gateway({ denied_repeat: { threshold: 1 }, block_score: 1000, terminate_score: 2000 });
+    const { dir, client, close } = await gateway({ denied_repeat: { threshold: 1 }, block_score: 1000, terminate_score: 2000 });
     await client.callTool({ name: "read_file", arguments: { path: "/nope" } });
-    await client.close();
+    await close();
     const file = join(dir, "pincullis.detections.jsonl");
     writeFileSync(file, readFileSync(file, "utf8").replace('"high"', '"low"'));
-    const c2 = new Client({ name: "t", version: "1" });
     await expect(
-      c2.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "run", "-m", join(dir, "pincullis.yaml"), "--", process.execPath, RT_SERVER, "rt-server.json"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, stderr: "ignore" })),
+      connectManagedStdioClient(
+        { command: process.execPath, args: [CLI, "run", "-m", join(dir, "pincullis.yaml"), "--", process.execPath, RT_SERVER, "rt-server.json"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, stderr: "pipe" },
+        { name: "t", version: "1" },
+      ),
     ).rejects.toThrow();
   });
 
   it("terminates the session on a critical protected-resource attempt", async () => {
-    const { client } = await gateway({ protected_access_severity: "critical" });
+    const { client, close } = await gateway({ protected_access_severity: "critical" });
     try {
       const r = text(await client.callTool({ name: "read_file", arguments: { path: "pincullis.yaml" } }));
       expect(r).toContain("BLOCKED");
       const after = await client.callTool({ name: "read_file", arguments: { path: "ws/a.txt" } }).then((x) => text(x), () => "closed");
       expect(after === "closed" || after.includes("detect.")).toBe(true);
     } finally {
-      await client.close().catch(() => undefined);
+      await close().catch(() => undefined);
     }
   });
 });

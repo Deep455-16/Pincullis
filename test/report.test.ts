@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +14,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
-import { verifyOwnerOnlyPermissions } from "../src/platform.js";
+import { removeTempDirSync, verifyOwnerOnlyPermissions } from "../src/platform.js";
+import { connectManagedStdioClient } from "../src/upstream.js";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
@@ -48,7 +48,7 @@ function makeTmp(prefix = "pc-rpt-"): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeTempDirSync(tempDirs.pop()!);
   }
 });
 
@@ -288,5 +288,115 @@ describe("P5/P6 report schema, formats, and integrity", () => {
       strictExit = (e as { status?: number }).status ?? -1;
     }
     expect(strictExit).toBe(1);
+  });
+});
+
+describe("report & test process/temp-directory lifecycle regressions", () => {
+  it("awaits child-process completion before temp-dir cleanup and leaves no orphan", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-rpt-lc-")));
+    const marker = join(dir, "done.txt");
+    const child = spawn(
+      process.execPath,
+      ["-e", `import("node:fs").then(({ writeFileSync }) => setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, "ok"); process.exit(0); }, 50))`],
+      { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const pid = child.pid!;
+    let out = "";
+    let err = "";
+    child.stdout?.on("data", (c) => { out += String(c); });
+    child.stderr?.on("data", (c) => { err += String(c); });
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code));
+    });
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    expect(exitCode).toBe(0);
+    expect(err).toBe("");
+    expect(out).toBe("");
+    expect(readFileSync(marker, "utf8")).toBe("ok");
+    expect(() => process.kill(pid, 0)).toThrow();
+    removeTempDirSync(dir);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("cleans up temp dir after child-process failure without leaving orphans", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-rpt-fail-")));
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.stderr.write('boom'); process.exit(7);"],
+      { cwd: dir, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const pid = child.pid!;
+    let err = "";
+    child.stderr?.on("data", (c) => { err += String(c); });
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.once("close", (code) => resolve(code));
+    });
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    expect(exitCode).toBe(7);
+    expect(err).toContain("boom");
+    expect(() => process.kill(pid, 0)).toThrow();
+    removeTempDirSync(dir);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("retries transient Windows lock errors (EBUSY/EPERM/ENOTEMPTY) with bounded backoff", () => {
+    const dir = makeTmp("pc-rpt-retry-");
+    const transientCodes = ["EBUSY", "EPERM", "ENOTEMPTY"];
+    let calls = 0;
+    const sleeps: number[] = [];
+    removeTempDirSync(dir, {
+      maxAttempts: 5,
+      retryDelayMs: 10,
+      sleepFn: (ms) => sleeps.push(ms),
+      rmFn: () => {
+        calls++;
+        if (calls <= transientCodes.length) {
+          throw Object.assign(new Error("locked"), { code: transientCodes[calls - 1] });
+        }
+      },
+    });
+    expect(calls).toBe(4);
+    expect(sleeps).toEqual([10, 20, 30]);
+  });
+
+  it("reports persistent cleanup failures visibly instead of suppressing them", () => {
+    const dir = makeTmp("pc-rpt-persist-");
+    let calls = 0;
+    expect(() => removeTempDirSync(dir, {
+      maxAttempts: 3,
+      retryDelayMs: 5,
+      sleepFn: () => {},
+      rmFn: () => {
+        calls++;
+        throw Object.assign(new Error("still locked"), { code: "EBUSY" });
+      },
+    })).toThrow(/still locked/);
+    expect(calls).toBe(3);
+  });
+
+  it("refuses to delete paths outside the designated temporary root or without allowed prefix", () => {
+    expect(() => removeTempDirSync(process.cwd())).toThrow(/outside designated temporary root/);
+    expect(() => removeTempDirSync(join(tmpdir(), "unrelated-dir"))).toThrow(/allowed prefix/);
+  });
+
+  it("leaves no orphaned child process after managed MCP connection failure", async () => {
+    const dir = makeTmp("pc-rpt-orphan-");
+    const pidFile = join(dir, "child.pid");
+    const script = join(dir, "die-after-pid.mjs");
+    writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => process.exit(1), 50);`);
+    await expect(
+      connectManagedStdioClient(
+        { command: process.execPath, args: [script], cwd: dir, stderr: "pipe" },
+        { name: "orphan-check", version: "1" },
+        5_000,
+      ),
+    ).rejects.toThrow();
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
   });
 });

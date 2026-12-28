@@ -1,8 +1,10 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { canonical, toolHash, unpinnedReason } from "../src/pin.js";
+import { removeTempDirSync } from "../src/platform.js";
 import { decide, globToRegExp } from "../src/policy.js";
 import { probePlatformSandbox } from "../src/sandbox.js";
 import { connect } from "../src/upstream.js";
@@ -128,8 +130,8 @@ describe("upstream and runtime isolation", () => {
   it("resolves #!/usr/bin/env node when PATH is minimal GUI PATH and PATH is in env_allow, and strips PATH otherwise", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "pc-env-")));
     const script = join(dir, "tiny-mcp.mjs");
-    const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
-    const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");
+    const sdkServer = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js")).href;
+    const sdkStdio = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js")).href;
     writeFileSync(script, `#!/usr/bin/env node
 import { Server } from ${JSON.stringify(sdkServer)};
 import { StdioServerTransport } from ${JSON.stringify(sdkStdio)};
@@ -146,6 +148,7 @@ await s.connect(new StdioServerTransport());
       await expect(connect({ command: script, args: [], env_allow: [], tools: {} }, dir)).rejects.toThrow();
     } finally {
       process.env.PATH = prevPath;
+      removeTempDirSync(dir);
     }
   }, 15_000);
 

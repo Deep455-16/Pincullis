@@ -3,12 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, existsSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { stringify } from "yaml";
 import { createLock } from "../lock.js";
 import { loadManifest } from "../manifest.js";
-import { createDirLinkOrJunction } from "../platform.js";
+import { createDirLinkOrJunction, removeTempDirSync } from "../platform.js";
+import { connectManagedStdioClient, type ManagedStdioSession } from "../upstream.js";
 import type { State } from "./fixture.js";
 
 const FIXTURE = fileURLToPath(new URL("./fixture.js", import.meta.url));
@@ -40,6 +39,7 @@ export function sandbox() {
   const callsFile = `${stateFile}.calls`;
   writeFileSync(callsFile, "");
   let errors = "";
+  let activeSession: ManagedStdioSession | undefined;
   const launch = { command: "node", args: [FIXTURE, "state.json"] };
 
   const setState = (state: State) => writeFileSync(stateFile, JSON.stringify(state));
@@ -65,16 +65,30 @@ export function sandbox() {
     stderr: () => errors,
     async agent() {
       errors = "";
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [CLI, "run", "-m", manifestFile, "--", launch.command, ...launch.args],
-        env: { PATH: process.env.PATH ?? "", HOME: home, PINCULLIS_CANARY: SECRET },
-        stderr: "pipe",
-      });
-      transport.stderr?.on("data", (chunk) => (errors += chunk));
-      const client = new Client({ name: "attack-agent", version: "1.0.0" });
-      await client.connect(transport);
-      return client;
+      const session = await connectManagedStdioClient(
+        {
+          command: process.execPath,
+          args: [CLI, "run", "-m", manifestFile, "--", launch.command, ...launch.args],
+          env: { PATH: process.env.PATH ?? "", HOME: home, PINCULLIS_CANARY: SECRET },
+          stderr: "pipe",
+        },
+        { name: "attack-agent", version: "1.0.0" },
+        30_000,
+        (chunk) => {
+          errors += chunk;
+        },
+      );
+      activeSession = session;
+      session.client.close = () => session.close();
+      return session.client;
+    },
+    async cleanup() {
+      if (activeSession) {
+        const s = activeSession;
+        activeSession = undefined;
+        await s.close().catch(() => {});
+      }
+      removeTempDirSync(dir);
     },
   };
 }

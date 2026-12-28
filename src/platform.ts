@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { probePlatformSandbox, type PlatformSandboxProbe } from "./sandbox.js";
 
 /**
@@ -39,18 +39,179 @@ function sysRoot(): string {
   return process.env.SystemRoot || process.env.windir || "C:\\Windows";
 }
 
-function winSystemEnv(): NodeJS.ProcessEnv {
+export function winSystemEnv(): NodeJS.ProcessEnv {
   const root = sysRoot();
   const sys32 = join(root, "System32");
-  return {
+  const psDir = join(sys32, "WindowsPowerShell", "v1.0");
+  const env: NodeJS.ProcessEnv = {
+    SystemDrive: process.env.SystemDrive || root.slice(0, 2) || "C:",
     SystemRoot: root,
     windir: root,
     COMSPEC: process.env.COMSPEC || join(sys32, "cmd.exe"),
     PATHEXT: process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD",
     TEMP: process.env.TEMP || process.env.TMP || tmpdir(),
     TMP: process.env.TMP || process.env.TEMP || tmpdir(),
-    PATH: [sys32, join(sys32, "wbem"), join(sys32, "WindowsPowerShell", "v1.0"), root].join(";"),
+    ProgramFiles: process.env.ProgramFiles || "C:\\Program Files",
+    CommonProgramFiles: process.env.CommonProgramFiles || "C:\\Program Files\\Common Files",
+    PSModulePath: join(psDir, "Modules"),
+    PATH: [sys32, join(sys32, "wbem"), psDir, root].join(";"),
   };
+  for (const key of [
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "COMPUTERNAME",
+    "USERNAME",
+    "USERDOMAIN",
+  ]) {
+    const val = process.env[key];
+    if (val !== undefined) env[key] = val;
+  }
+  return env;
+}
+
+const TRANSIENT_WIN_CLEANUP_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EACCES"]);
+const DEFAULT_TEMP_PREFIXES = ["pc-", "pincullis-"];
+
+export interface SafeTempCleanupOptions {
+  /** Override base directory (defaults to realpathSync(tmpdir())). */
+  baseDir?: string;
+  /** Allowed first-segment prefixes under baseDir (defaults to ["pc-", "pincullis-"]). */
+  allowedPrefixes?: string[];
+  /** Maximum bounded attempts on transient Windows file-lock errors (defaults to 8). */
+  maxAttempts?: number;
+  /** Base retry delay in ms (linear backoff capped at 100ms; defaults to 25). */
+  retryDelayMs?: number;
+  /** Injectable removal function for deterministic unit testing. */
+  rmFn?: (target: string) => void;
+  /** Injectable sleep function for deterministic unit testing. */
+  sleepFn?: (ms: number) => void;
+}
+
+function defaultSyncSleep(ms: number): void {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function validateTempCleanupTarget(targetDir: string, options: SafeTempCleanupOptions): { resolved: string; firstSegment: string } {
+  if (!targetDir || targetDir.includes("\0")) {
+    throw new Error(`refusing to remove invalid temporary directory path: "${targetDir}"`);
+  }
+  const rawBase = options.baseDir ?? tmpdir();
+  let baseResolved: string;
+  try {
+    baseResolved = realpathSync(rawBase);
+  } catch {
+    baseResolved = resolve(rawBase);
+  }
+  const resolved = resolve(targetDir);
+  let canonicalTarget = resolved;
+  try {
+    const st = lstatSync(resolved);
+    canonicalTarget = st.isSymbolicLink()
+      ? join(realpathSync(dirname(resolved)), basename(resolved))
+      : realpathSync(resolved);
+  } catch {
+    try {
+      canonicalTarget = join(realpathSync(dirname(resolved)), basename(resolved));
+    } catch {
+      canonicalTarget = resolved;
+    }
+  }
+  const normBase = process.platform === "win32" ? baseResolved.toLowerCase() : baseResolved;
+  const normTarget = process.platform === "win32" ? canonicalTarget.toLowerCase() : canonicalTarget;
+  const rel = relative(normBase, normTarget);
+  if (!rel || rel === "." || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`refusing to remove directory outside designated temporary root: "${targetDir}"`);
+  }
+  const firstSegmentRaw = relative(baseResolved, canonicalTarget).split(/[\\/]/)[0] ?? "";
+  const allowedPrefixes = options.allowedPrefixes ?? DEFAULT_TEMP_PREFIXES;
+  if (!firstSegmentRaw || !allowedPrefixes.some((prefix) => firstSegmentRaw.startsWith(prefix))) {
+    throw new Error(`refusing to remove temporary directory without allowed prefix: "${targetDir}"`);
+  }
+  return { resolved: canonicalTarget, firstSegment: firstSegmentRaw };
+}
+
+/**
+ * Removes a temporary directory created under the designated tmpdir() with strict containment checks
+ * and bounded retries on transient Windows file-lock errors (EBUSY/EPERM/ENOTEMPTY/EACCES).
+ * Never suppresses persistent cleanup errors.
+ */
+export function removeTempDirSync(targetDir: string, options: SafeTempCleanupOptions = {}): void {
+  const { resolved } = validateTempCleanupTarget(targetDir, options);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 8);
+  const baseDelay = Math.max(0, options.retryDelayMs ?? 25);
+  const sleep = options.sleepFn ?? defaultSyncSleep;
+  const rm = options.rmFn ?? ((p: string) => {
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw e;
+    }
+    if (st.isSymbolicLink()) {
+      unlinkSync(p);
+      return;
+    }
+    rmSync(p, { recursive: true, force: true });
+  });
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      rm(resolved);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code ?? "";
+      if (code === "ENOENT") return;
+      if (!TRANSIENT_WIN_CLEANUP_CODES.has(code) || attempt === maxAttempts) {
+        throw e;
+      }
+      sleep(Math.min(100, baseDelay * attempt));
+    }
+  }
+}
+
+/**
+ * Async variant of removeTempDirSync that yields to the event loop between bounded retries
+ * on transient Windows file-lock errors (EBUSY/EPERM/ENOTEMPTY/EACCES).
+ */
+export async function removeTempDir(targetDir: string, options: SafeTempCleanupOptions = {}): Promise<void> {
+  const { resolved } = validateTempCleanupTarget(targetDir, options);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 8);
+  const baseDelay = Math.max(0, options.retryDelayMs ?? 25);
+  const rm = options.rmFn ?? ((p: string) => {
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw e;
+    }
+    if (st.isSymbolicLink()) {
+      unlinkSync(p);
+      return;
+    }
+    rmSync(p, { recursive: true, force: true });
+  });
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      rm(resolved);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code ?? "";
+      if (code === "ENOENT") return;
+      if (!TRANSIENT_WIN_CLEANUP_CODES.has(code) || attempt === maxAttempts) {
+        throw e;
+      }
+      const delay = Math.min(100, baseDelay * attempt);
+      if (options.sleepFn) options.sleepFn(delay);
+      else if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    }
+  }
 }
 
 let cachedSymlinks: SymlinkCapabilities | undefined;
@@ -72,7 +233,7 @@ export function probeSymlinkCapabilities(forceRefresh = false): SymlinkCapabilit
     res.dirSymlink = attempt("dir symlink", () => symlinkSync(tdir, join(dir, "ld"), "dir"));
     if (process.platform === "win32") res.junction = attempt("junction", () => symlinkSync(tdir, join(dir, "lj"), "junction"));
   } finally {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { removeTempDirSync(dir); } catch { /* best-effort probe cleanup */ }
   }
   res.reason = errs.length ? `${errs.join("; ")}${process.platform === "win32" ? " (Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege for symlinks)" : ""}` : "symlinks available";
   cachedSymlinks = res;
@@ -100,7 +261,7 @@ export function createDirLinkOrJunction(targetDir: string, linkPath: string): "d
 let cachedSid: string | undefined;
 export function getWindowsCurrentUserSid(): string {
   if (cachedSid) return cachedSid;
-  const r = spawnSync(join(sysRoot(), "System32", "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", timeout: 15000, windowsHide: true, env: winSystemEnv() });
+  const r = spawnSync(join(sysRoot(), "System32", "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000, windowsHide: true, killSignal: "SIGKILL", env: winSystemEnv() });
   const m = r.error || r.status !== 0 ? null : /S-1-\d+(?:-\d+)+/.exec(r.stdout);
   if (!m) throw new Error(`cannot determine current Windows user SID: ${r.error?.message ?? `exit ${r.status}`}`);
   cachedSid = m[0];
@@ -108,7 +269,7 @@ export function getWindowsCurrentUserSid(): string {
 }
 
 function icacls(args: string[]): { ok: boolean; stdout: string; reason: string } {
-  const r = spawnSync(join(sysRoot(), "System32", "icacls.exe"), args, { encoding: "utf8", timeout: 20000, windowsHide: true, env: winSystemEnv() });
+  const r = spawnSync(join(sysRoot(), "System32", "icacls.exe"), args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000, windowsHide: true, killSignal: "SIGKILL", env: winSystemEnv() });
   return { ok: !r.error && r.status === 0, stdout: r.stdout ?? "", reason: r.error?.message ?? `exit ${r.status}: ${(r.stderr || r.stdout || "").trim().slice(0, 200)}` };
 }
 
@@ -126,7 +287,7 @@ export function applyOwnerOnlyPermissions(targetPath: string, mode: number, isDi
   if (!r.ok) throw new Error(`failed to apply owner-only Windows ACL on "${targetPath}": ${r.reason}`);
 }
 
-/** Pure SDDL parser (testable on every OS): returns SIDs/aliases granted by Allow ACEs. Fails closed on empty/missing/malformed DACLs. */
+/** Pure SDDL parser (testable on every OS): returns SIDs/aliases granted by Allow ACEs. Fails closed on empty/missing/unprotected/malformed DACLs. */
 export function parseWindowsSddlAllowSids(sddl: string): { ok: boolean; allowSids: string[]; reason?: string } {
   const text = (sddl ?? "").trim();
   if (!text) return { ok: false, allowSids: [], reason: "empty SDDL" };
@@ -136,22 +297,29 @@ export function parseWindowsSddlAllowSids(sddl: string): { ok: boolean; allowSid
   let dacl = text.slice(d + 2);
   const sIdx = dacl.search(/S:/);
   if (sIdx >= 0) dacl = dacl.slice(0, sIdx);
+  const firstAceIdx = dacl.indexOf("(");
   const aces = dacl.match(/\([^()]*\)/g) ?? [];
-  if (aces.length === 0) return { ok: false, allowSids: [], reason: "empty DACL" };
+  if (aces.length === 0 || firstAceIdx < 0) return { ok: false, allowSids: [], reason: "empty DACL" };
+  const daclFlags = dacl.slice(0, firstAceIdx).trim();
+  if (!/P/i.test(daclFlags)) {
+    return { ok: false, allowSids: [], reason: "DACL is not protected against inheritance (missing P flag)" };
+  }
   const allow: string[] = [];
   for (const ace of aces) {
     const parts = ace.slice(1, -1).split(";");
     if (parts.length < 6) return { ok: false, allowSids: [], reason: "malformed SDDL ACE" };
-    if (parts[0].trim().toUpperCase() === "A") allow.push(parts[5].trim().toUpperCase());
+    const aceType = parts[0].trim().toUpperCase();
+    if (aceType === "A" || aceType === "XA") allow.push(parts[5].trim().toUpperCase());
   }
   return { ok: true, allowSids: allow };
 }
 
-/** Allows the icacls SDDL "LA" rendering only for a verified RID 500 owner. */
+/** Allows the icacls SDDL "LA" rendering only for a verified domain/machine RID 500 owner. */
 export function windowsSddlPrincipalAllowed(ownerSid: string, principal: string): boolean {
   const owner = ownerSid.toUpperCase();
+  if (!/^S-1-\d+(?:-\d+)+$/i.test(owner)) return false;
   const p = principal.toUpperCase();
-  if (p === "LA") return /-(500)$/i.test(owner);
+  if (p === "LA") return /^S-1-5-21(?:-\d+)+-500$/i.test(owner);
   return new Set([owner, "SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4", "CO", "S-1-3-0"]).has(p);
 }
 
@@ -179,15 +347,20 @@ export function verifyOwnerOnlyPermissions(targetPath: string): { ok: true } | {
   } catch (e) {
     return { ok: false, reason: `ACL verification failed: ${(e as Error).message}` };
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    removeTempDirSync(tmp);
   }
 }
 
-/** Test helpers: make a file readable by non-owners / unreadable by everyone on the current OS. */
+/** Test helpers: make a file readable by non-owners / enable inheritance / unreadable by everyone on the current OS. */
 export function grantNonOwnerReadForTest(targetPath: string): void {
   if (process.platform !== "win32") return chmodSync(targetPath, 0o644);
   const r = icacls([targetPath, "/grant", "*S-1-5-32-545:(R)"]);
   if (!r.ok) throw new Error(`icacls grant failed: ${r.reason}`);
+}
+export function enableInheritanceForTest(targetPath: string): void {
+  if (process.platform !== "win32") return;
+  const r = icacls([targetPath, "/inheritance:e"]);
+  if (!r.ok) throw new Error(`icacls enable inheritance failed: ${r.reason}`);
 }
 export function denyReadAccessForTest(targetPath: string): void {
   if (process.platform !== "win32") return chmodSync(targetPath, 0o000);
@@ -249,28 +422,83 @@ class PosixPsObserver implements ProcessObserver {
   }
 }
 
-class WindowsCimObserver implements ProcessObserver {
+/** Static PowerShell script for enumerating Win32_Process without dynamic interpolation (no shell injection). */
+export const WIN_PS_SNAPSHOT_CMD = [
+  "$ErrorActionPreference = 'Stop'",
+  "try {",
+  "  foreach ($p in ([wmisearcher]'SELECT ProcessId,ParentProcessId,Name FROM Win32_Process').Get()) {",
+  "    '\"' + $p.ProcessId + '\",\"' + $p.ParentProcessId + '\",\"' + ([string]$p.Name -replace '\"', '') + '\"'",
+  "  }",
+  "} catch {",
+  "  Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | ForEach-Object {",
+  "    '\"' + $_.ProcessId + '\",\"' + $_.ParentProcessId + '\",\"' + ([string]$_.Name -replace '\"', '') + '\"'",
+  "  }",
+  "}",
+].join("\n");
+
+export interface WindowsObserverOptions {
+  execFn?: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
+  existsFn?: (path: string) => boolean;
+  timeoutMs?: number;
+}
+
+export class WindowsCimObserver implements ProcessObserver {
   readonly id = "win32-cim";
+  private readonly execFn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
+  private readonly existsFn: (path: string) => boolean;
+  private readonly timeoutMs: number;
+
+  constructor(options: WindowsObserverOptions = {}) {
+    this.execFn = options.execFn ?? ((cmd, args, opts) => spawnSync(cmd, args, opts));
+    this.existsFn = options.existsFn ?? existsSync;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+  }
+
   snapshot(): ProcessInfo[] {
+    const baseOpts: SpawnSyncOptionsWithStringEncoding = {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+      killSignal: "SIGKILL",
+      env: winSystemEnv(),
+    };
+
     const wmic = join(sysRoot(), "System32", "wbem", "wmic.exe");
-    const wmicProbe = existsSync(wmic) ? spawnSync(wmic, ["process", "get", "ProcessId,ParentProcessId,Name", "/FORMAT:CSV"], { encoding: "utf8", timeout: 30000, windowsHide: true, env: winSystemEnv() }) : undefined;
+    const wmicProbe = this.existsFn(wmic)
+      ? this.execFn(wmic, ["process", "get", "ProcessId,ParentProcessId,Name", "/FORMAT:CSV"], {
+          ...baseOpts,
+          timeout: Math.min(this.timeoutMs, 5_000),
+        })
+      : undefined;
     if (wmicProbe && !wmicProbe.error && wmicProbe.status === 0) {
       const list: ProcessInfo[] = [];
       for (const line of (wmicProbe.stdout ?? "").split(/\r?\n/)) {
         const cols = line.split(",");
         // WMIC CSV: Node,Name,ParentProcessId,ProcessId
         if (cols.length >= 4 && /^\d+$/.test(cols[2]?.trim()) && /^\d+$/.test(cols[3]?.trim())) {
-          list.push({ pid: Number(cols[3].trim()), ppid: Number(cols[2].trim()), name: cols[1]?.replace(/"/g, "").trim() });
+          const name = cols[1]?.replace(/"/g, "").trim();
+          if (name) list.push({ pid: Number(cols[3].trim()), ppid: Number(cols[2].trim()), name });
         }
       }
       if (list.length > 0) return list;
     }
-    const cmd = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Csv -NoTypeInformation";
+
     const ps = join(sysRoot(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const r = spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd], { encoding: "utf8", timeout: 30000, windowsHide: true, env: winSystemEnv() });
-    if (r.error || r.status !== 0) throw new Error(`powershell failed: ${r.error?.message ?? `exit ${r.status}`}`);
-    const list = parseWindowsProcessCsv(r.stdout);
-    if (list.length === 0) throw new Error("Win32_Process returned no processes");
+    const r = this.execFn(
+      ps,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-Command", WIN_PS_SNAPSHOT_CMD],
+      { ...baseOpts, timeout: this.timeoutMs },
+    );
+    if (r.error || r.status !== 0) {
+      const stderrSnippet = (r.stderr ?? "").trim().slice(0, 300);
+      const detail = r.error
+        ? r.error.message
+        : `exit ${r.status}${r.signal ? ` signal ${r.signal}` : ""}${stderrSnippet ? `: ${stderrSnippet}` : ""}`;
+      throw new Error(`Windows process observer failed: ${detail}`);
+    }
+    const list = parseWindowsProcessCsv(r.stdout ?? "");
+    if (list.length === 0) throw new Error("Windows process observer returned no valid process rows");
     return list;
   }
 }

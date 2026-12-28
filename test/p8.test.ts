@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { P8Authorizer, p8ConfigSchema, verifyP8AuditLog } from "../src/p8.js";
 import { buildEffectiveEnv } from "../src/integrity.js";
+import { removeTempDirSync } from "../src/platform.js";
 
 const dirs: string[] = [];
 function fixture() {
@@ -29,7 +30,7 @@ const config = {
   permissions: [{ identity: "analyst", tools: [], allow: ["read_*"], deny: ["read_secret"], trust_min: "verified" as const }],
 };
 
-afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })));
+afterEach(() => dirs.splice(0).forEach((d) => removeTempDirSync(d)));
 
 describe("P8 identity authorization", () => {
   it("authenticates and authorizes an explicit allow", () => {
@@ -38,10 +39,14 @@ describe("P8 identity authorization", () => {
     const env = { PINCULLIS_IDENTITY: "analyst", PINCULLIS_AUTH_TOKEN: token("analyst", "secret", Math.floor(now / 1000), "n1"), PINCULLIS_ANALYST_SECRET: "secret", PINCULLIS_P8_AUDIT_KEY: "0123456789abcdef0123456789abcdef" };
     const p8 = new P8Authorizer(config, f.audit, env);
     p8.start();
-    const d = p8.authorize("read_file", now, env);
-    expect(d.allow).toBe(true);
-    p8.audit(d, "read_file");
-    expect(verifyP8AuditLog(readFileSync(f.audit, "utf8"), "0123456789abcdef0123456789abcdef").ok).toBe(true);
+    try {
+      const d = p8.authorize("read_file", now, env);
+      expect(d.allow).toBe(true);
+      p8.audit(d, "read_file");
+      expect(verifyP8AuditLog(readFileSync(f.audit, "utf8"), "0123456789abcdef0123456789abcdef").ok).toBe(true);
+    } finally {
+      p8.close();
+    }
   });
 
   it("rejects spoofed identity, invalid auth, replay, and deny precedence", () => {
@@ -159,7 +164,8 @@ describe("P8 audit concurrency and truncation", () => {
     }).catch((e)=>{console.error(e);process.exit(1)})`;
     const codes = await Promise.all(Array.from({ length: 2 }, () => new Promise<number>((resolve) => {
       const child = spawn(process.execPath, ["--input-type=module", "-e", script, f.audit], { env: { ...process.env, PINCULLIS_P8_AUDIT_KEY: key }, stdio: "ignore" });
-      child.on("exit", (code) => resolve(code ?? -1));
+      child.once("close", (code) => resolve(code ?? -1));
+      child.once("error", () => resolve(-1));
     })));
     expect(codes.filter((c) => c === 0)).toHaveLength(1);
     expect(codes.filter((c) => c !== 0)).toHaveLength(1);
@@ -171,9 +177,14 @@ describe("P8 audit concurrency and truncation", () => {
     const env = { PINCULLIS_P8_AUDIT_KEY: key };
     const p8 = new P8Authorizer(config, f.audit, env);
     p8.start();
-    for (let i = 0; i < 2; i++) p8.audit({ allow: true, identity: "analyst", trust: "verified", rule: "p8.authorization.allow", reason: "test", wouldDeny: false }, "read_file");
+    try {
+      for (let i = 0; i < 2; i++) p8.audit({ allow: true, identity: "analyst", trust: "verified", rule: "p8.authorization.allow", reason: "test", wouldDeny: false }, "read_file");
+    } finally {
+      p8.close();
+    }
     const lines = readFileSync(f.audit, "utf8").trim().split(/\r?\n/);
     writeFileSync(f.audit, lines[0] + "\n");
     expect(() => p8.start()).toThrow(/truncated|checkpoint/);
+    p8.close();
   });
 });

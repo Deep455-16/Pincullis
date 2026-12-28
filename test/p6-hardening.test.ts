@@ -15,10 +15,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { createLock, launchProblem, lockPath, migrateLockV1ToV2, readLock, serverIntegrity, verify } from "../src/lock.js";
+import { removeTempDirSync } from "../src/platform.js";
 import { loadManifest, type ToolPolicy } from "../src/manifest.js";
 import { launchHash } from "../src/pin.js";
 import { decide, extractWithheldEnvSecrets } from "../src/policy.js";
@@ -48,14 +49,14 @@ function makeTmp(prefix = "pc-p6-"): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeTempDirSync(tempDirs.pop()!);
   }
 });
 
 function makeServerScript(outText: string): string {
-  const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
-  const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");
-  const sdkTypes = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js");
+  const sdkServer = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js")).href;
+  const sdkStdio = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js")).href;
+  const sdkTypes = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js")).href;
   return `import { Server } from ${JSON.stringify(sdkServer)};
 import { StdioServerTransport } from ${JSON.stringify(sdkStdio)};
 import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(sdkTypes)};
@@ -476,7 +477,19 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
       const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
       writeFileSync(tmpPath, nextBytes);
       chmodSync(tmpPath, mode);
-      renameSync(tmpPath, targetPath);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          renameSync(tmpPath, targetPath);
+          break;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+            continue;
+          }
+          throw e;
+        }
+      }
     };
 
     // Binary tampering caught before launch (atomic replacement avoids Linux ETXTBSY).

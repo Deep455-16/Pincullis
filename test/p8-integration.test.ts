@@ -1,19 +1,20 @@
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { stringify } from "yaml";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
+import { removeTempDirSync } from "../src/platform.js";
+import { connectManagedStdioClient, type ManagedStdioSession } from "../src/upstream.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = resolve(HERE, "../dist/cli.js");
 const RT_SERVER = resolve(HERE, "../dist/redteam-server.js");
 const dirs: string[] = [];
+const sessions: ManagedStdioSession[] = [];
 const key = "0123456789abcdef0123456789abcdef";
 const secret = "identity-secret";
 
@@ -67,15 +68,19 @@ async function connectGateway(f: ReturnType<typeof gateway>, env: Record<string,
   await createLock(f.manifest);
   const transportEnv: Record<string, string> = { PATH: process.env.PATH ?? "" };
   for (const [k, v] of Object.entries(env)) if (v !== undefined) transportEnv[k] = v;
-  const client = new Client({ name: "p8-integration", version: "1" });
-  await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: [CLI, "run", "-m", f.mf, "--", process.execPath, RT_SERVER, join(f.dir, "rt-server.json")],
-    cwd: f.dir,
-    env: transportEnv,
-    stderr: "pipe",
-  }));
-  return client;
+  const session = await connectManagedStdioClient(
+    {
+      command: process.execPath,
+      args: [CLI, "run", "-m", f.mf, "--", process.execPath, RT_SERVER, join(f.dir, "rt-server.json")],
+      cwd: f.dir,
+      env: transportEnv,
+      stderr: "pipe",
+    },
+    { name: "p8-integration", version: "1" },
+  );
+  sessions.push(session);
+  session.client.close = () => session.close();
+  return session.client;
 }
 
 const goodEnv = (nonce: string) => ({
@@ -86,7 +91,14 @@ const goodEnv = (nonce: string) => ({
 });
 const text = (r: unknown) => ((r as { content?: { text?: string }[] }).content?.[0]?.text ?? "");
 
-afterAll(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })));
+afterEach(async () => {
+  while (sessions.length > 0) {
+    await sessions.pop()!.close().catch(() => {});
+  }
+  while (dirs.length > 0) {
+    removeTempDirSync(dirs.pop()!);
+  }
+});
 
 describe("P8 real gateway integration", () => {
   it("allows authenticated tool invocation and tool-list followed by call", async () => {
@@ -96,6 +108,7 @@ describe("P8 real gateway integration", () => {
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual(expect.arrayContaining(["read_file", "get_env"]));
       expect(text(await client.callTool({ name: "read_file", arguments: { path: "ws/ok.txt" } }))).not.toContain("BLOCKED");
     } finally { await client.close(); }
+    expect(existsSync(join(f.dir, "pincullis.p8.audit.jsonl.instance.lock"))).toBe(false);
   });
 
   it("rejects missing identity, invalid credentials, and replay", async () => {
@@ -154,12 +167,15 @@ describe("P8 real gateway integration", () => {
     mkdirSync(join(init.dir, "pincullis.p8.audit.jsonl"));
     await createLock(init.manifest);
     const initEnv: Record<string, string> = { PATH: process.env.PATH ?? "", ...goodEnv("live-init"), SAFE: "safe" };
-    const initClient = new Client({ name: "p8-init", version: "1" });
-    await expect(initClient.connect(new StdioClientTransport({
-      command: process.execPath,
-      args: [CLI, "run", "-m", init.mf, "--", process.execPath, RT_SERVER, join(init.dir, "rt-server.json")],
-      cwd: init.dir, env: initEnv, stderr: "pipe",
-    }))).rejects.toBeTruthy();
+    await expect(connectManagedStdioClient(
+      {
+        command: process.execPath,
+        args: [CLI, "run", "-m", init.mf, "--", process.execPath, RT_SERVER, join(init.dir, "rt-server.json")],
+        cwd: init.dir, env: initEnv, stderr: "pipe",
+      },
+      { name: "p8-init", version: "1" },
+    )).rejects.toBeTruthy();
+    expect(existsSync(join(init.dir, "pincullis.p8.audit.jsonl.instance.lock"))).toBe(false);
 
     const append = gateway("enforce", "live-append");
     const appendClient = await connectGateway(append, { ...goodEnv("live-append"), SAFE: "safe" });
@@ -168,5 +184,6 @@ describe("P8 real gateway integration", () => {
       mkdirSync(join(append.dir, "pincullis.p8.audit.jsonl"));
       expect(text(await appendClient.callTool({ name: "read_file", arguments: { path: "ws/ok.txt" } }))).toContain("P8 fail closed");
     } finally { await appendClient.close(); }
+    expect(existsSync(join(append.dir, "pincullis.p8.audit.jsonl.instance.lock"))).toBe(false);
   });
 });
