@@ -268,3 +268,58 @@ This is a busy area. See [mcp-parity](https://github.com/mustafakayaaslann/mcp-p
 ## License
 
 Apache-2.0
+
+
+## P7: runtime threat detection and cross-platform support
+
+### Capabilities (implemented, covered by `test/p7-detection.test.ts`)
+
+**Compatibility:** a manifest with no `detection:` block runs the engine in `monitor` mode (evidence only, P6 behaviour byte-for-byte unchanged). Enforcement is opt-in by adding a `detection:` block (its `mode` defaults to `enforce`).
+
+Configure under the optional top-level `detection:` key of `pincullis.yaml` (strict schema; defaults are conservative):
+
+```yaml
+detection:
+  mode: enforce          # off | monitor (log only, records wouldAction) | enforce
+  window_seconds: 60
+  rate: { max_calls: 120, severity: high }
+  denied_repeat: { threshold: 5, severity: high }
+  mutation: { threshold: 4, severity: high }
+  sequences:
+    - { id: read-then-post, tools: [read_file, http_post], within_seconds: 30, severity: high }
+  process: { monitor: observe, allowed: [git] }   # observe | require (fail closed) | off
+  block_score: 60
+  terminate_score: 100
+```
+
+| Rule | Detects | Default severity |
+|---|---|---|
+| `rate.burst` | more than `max_calls` calls in the window | high |
+| `denied.repeat` | repeated P6 policy denials | high |
+| `arg.mutation` | consecutive denied calls to one tool, each with different argument values (probing) | high |
+| `protected.access` | denial by a protected-file/secret/symlink/inode/TOCTOU rule | high (configurable to critical) |
+| `sequence.<id>` | user-configured ordered tool sequences (none by default, to avoid false positives) | configurable |
+| `process.suspicious-child` / `process.unexpected-child` | upstream spawned a shell/network tool / any non-allowed child | high / medium |
+| `process.observer-unavailable` | process monitoring failed (denies the call only with `monitor: require`) | low / high |
+
+Severity weights (low 5, medium 15, high 40, critical 100) add up into a decaying per-session risk score. Actions: low/medium are logged, high blocks the call, critical blocks and terminates the session; the score crossing `block_score` / `terminate_score` escalates the same way. Detection never overrides P6: a P6 denial stays a denial in every mode. "Require additional authorization" is **not implemented** (there is no interactive channel in a stdio gateway); such cases block instead.
+
+Evidence: `pincullis.detections.jsonl` holds one hash-chained JSON record per detection (timestamp, event/detection ids, tool, session, rule, severity, risk score, action, explanation, correlated event ids). No argument values or credentials are recorded. `pincullis evidence-verify <file>` detects edited, reordered, corrupt or head/middle-deleted records; the gateway refuses to start on a broken chain. Limitation: the chain is unkeyed, so truncating the log tail or rebuilding the whole chain by an attacker with write access is not detectable without an external anchor. The agent's tools cannot reach this file (protected control file).
+
+Usage: `npm ci --engine-strict && npm run build`, add `detection:` to the manifest, `pincullis lock`, then `pincullis run -- <cmd>`. `pincullis platform [--json]` prints the capability report for the current machine.
+
+### Platform matrix
+
+| Capability | macOS | Linux | Windows 10/11 |
+|---|---|---|---|
+| CLI, gateway, policy, lock, detection engine | implemented | implemented | implemented; validated only by the Windows CI job |
+| OS sandbox | Seatbelt | bwrap / Landlock (host dependent) | **not implemented**; `sandbox.mode: required` fails closed |
+| Process observer | `ps` | `ps` | PowerShell CIM (unvalidated locally) |
+| Job Objects | n/a | n/a | **not implemented** (needs native bindings; evaluated only) |
+| `O_NOFOLLOW` descriptor pinning | yes | yes | not available; path protections are weaker |
+
+Process monitoring is polling-based: it is evaluated before each call and sees only children alive at that moment, so short-lived processes can be missed. It does not block them (the sandbox does that on macOS/Linux).
+
+### Validation status
+
+Local (macOS, Node, this repo): lint, build, full `npm test`, `npm run redteam`, `verify` pass; the Linux and Windows specific branches are exercised only by the CI matrix (ubuntu/macos/windows x Node 20/22, `fail-fast: false`). Remote CI results are not recorded here; check the Actions tab for the commit.

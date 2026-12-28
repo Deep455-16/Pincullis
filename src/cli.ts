@@ -11,6 +11,9 @@ import { loadManifest, type Manifest } from "./manifest.js";
 import { launchHash } from "./pin.js";
 import { formatProtectResult, protect, ProtectError, unprotect } from "./protect.js";
 import { serve } from "./proxy.js";
+import { verifyEvidenceLog } from "./detect.js";
+import { detectCapabilities } from "./platform.js";
+import { readFileSync } from "node:fs";
 import { evaluateManifestRedteam, formatRedteamReport, redteamExitCode, runRedteamSuite } from "./redteam.js";
 import {
   generateReport,
@@ -199,6 +202,26 @@ program
       }
       process.exitCode = 1;
     }
+  });
+program
+  .command("platform")
+  .description("report honest per-platform security capabilities (sandbox, process monitoring, Job Objects)")
+  .option("--json", "output JSON")
+  .action((opts: { json?: boolean }) => {
+    const caps = detectCapabilities();
+    if (opts.json) return void console.log(JSON.stringify(caps, null, 2));
+    console.log(`platform: ${caps.platform}\nos sandbox: ${caps.osSandbox.available ? "available" : "UNAVAILABLE"} (${caps.osSandbox.backend}) - ${caps.osSandbox.reason}`);
+    console.log(`process observer: ${caps.processObserver.available ? "available" : "UNAVAILABLE"} (${caps.processObserver.id}) - ${caps.processObserver.reason}`);
+    console.log(`process isolation: ${caps.processIsolation}; job objects: ${caps.jobObject}`);
+    for (const n of caps.notes) console.log(`note: ${n}`);
+  });
+program
+  .command("evidence-verify <file>")
+  .description("verify the hash chain of a pincullis.detections.jsonl evidence log")
+  .action((file: string) => {
+    const v = verifyEvidenceLog(readFileSync(file, "utf8"));
+    console.log(v.ok ? `OK: ${v.records} records, chain intact (head ${v.lastHash})` : `TAMPERED:\n${v.problems.join("\n")}`);
+    process.exitCode = v.ok ? 0 : 1;
   });
 program
   .command("redteam")

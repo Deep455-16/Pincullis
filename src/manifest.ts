@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { detectionConfigSchema } from "./detect.js";
 import { safeReadFileNoFollow } from "./safefs.js";
 
 const scope = z.strictObject({ paths: z.array(z.string()).default([]), hosts: z.array(z.string()).default([]) });
@@ -43,6 +44,7 @@ const schema = z.strictObject({
   version: z.literal(1),
   default: z.literal("deny"),
   servers: z.record(z.string(), server),
+  detection: detectionConfigSchema.optional(),
 });
 
 export type ArgRule = z.infer<typeof argRuleSchema>;

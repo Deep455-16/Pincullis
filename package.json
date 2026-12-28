@@ -16,7 +16,8 @@
   "scripts": {
     "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js',0o755)\"",
     "lint": "tsc -p tsconfig.lint.json --noEmit",
-    "test": "npm run build && vitest run"
+    "test": "npm run build && vitest run",
+    "redteam": "npm run build && node dist/cli.js redteam --suite"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

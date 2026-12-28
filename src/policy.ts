@@ -373,7 +373,7 @@ export function realPathOf(path: string): string {
 }
 
 const PROTECTED_DIRS = new Set([".pincullis", ".pincullis-backups"]);
-const CONTROL_FILES = ["pincullis.yaml", "pincullis.yml", "pincullis.manifest.draft.yaml", "pincullis.lock.json", "pincullis.lock.json.sig", "pincullis.audit.jsonl"];
+const CONTROL_FILES = ["pincullis.yaml", "pincullis.yml", "pincullis.manifest.draft.yaml", "pincullis.lock.json", "pincullis.lock.json.sig", "pincullis.audit.jsonl", "pincullis.detections.jsonl"];
 
 function isSameOrAncestor(ancestor: string, descendant: string): boolean {
   const a = ancestor.replace(/\/+$/, "").toLowerCase();

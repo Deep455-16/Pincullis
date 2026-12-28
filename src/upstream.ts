@@ -22,6 +22,12 @@ export interface ConnectOptions {
 }
 
 const runtimeStateByClient = new WeakMap<Client, RuntimeSecurityState>();
+const pidGetterByClient = new WeakMap<Client, () => number | undefined>();
+
+/** PID of the spawned upstream process (sandbox wrapper root when sandboxed), for P7 process monitoring. */
+export function getUpstreamPid(client: Client): number | undefined {
+  return pidGetterByClient.get(client)?.();
+}
 
 export function getRuntimeSecurityState(client: Client): RuntimeSecurityState | undefined {
   return runtimeStateByClient.get(client);
@@ -57,6 +63,10 @@ class ExactEnvTransport implements Transport {
     private cwd: string,
     private options: ConnectOptions = {},
   ) {}
+
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
 
   private runCleanups(): void {
     while (this.cleanups.length > 0) {
@@ -192,6 +202,7 @@ export async function connect(config: ServerConfig, cwd: string, options: Connec
   const transport = new ExactEnvTransport(config, cwd, options);
   await client.connect(transport, { timeout: 30_000 });
   runtimeStateByClient.set(client, transport.runtimeState);
+  pidGetterByClient.set(client, () => transport.pid);
   return client;
 }
 

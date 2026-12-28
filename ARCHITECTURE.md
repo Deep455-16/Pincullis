@@ -13,6 +13,8 @@
 | `src/proxy.ts` | Runtime gate: executable re-verification, tool pin check, policy check, T1/T4 pinned-descriptor TOCTOU checks, `O_NOFOLLOW` audit log |
 | `src/scan.ts` | Passive MCP config discovery, static checks (including v2 executable integrity & `lock.legacy-v1`), and optional confirmed live verify |
 | `src/protect.ts` | Safe, reversible `protect` / `unprotect` lifecycle with `O_NOFOLLOW` atomic I/O and integrity-verified owner-only backups |
+| `src/detect.ts` | P7 platform-independent runtime threat detection engine: configurable rules, session risk scoring/decay, severity→action mapping, hash-chained evidence |
+| `src/platform.ts` | P7 platform abstraction: process observers (`ps` on macOS/Linux, CIM on Windows), honest capability reporting |
 | `src/redteam.ts` | Policy-only manifest red-team evaluator and 72-case (54 original + 18 P6) isolated adversarial suite distinguishing `PASS`/`FAIL`/`INCONCLUSIVE`/`NOT_SUPPORTED` |
 | `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol, sandbox, and TOCTOU tests |
 | `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`, schema `1.1.0`), `migrateReportV1ToV1_1`, P6 hardening evidence, anti-masking invariants, and `O_NOFOLLOW` atomic writes |
@@ -36,3 +38,16 @@
 - Startup refuses on any mismatch; mid-session, only the affected tool call is blocked.
 - Refetching per call costs a round trip and leaves no cached trust.
 - Results are replaced with `BLOCKED` if post-call `T4` pinned-descriptor verification detects a TOCTOU swap.
+
+## P7 runtime threat detection
+
+`proxy.ts` runs the engine around the existing P6 pipeline and can only add denials:
+
+1. **Gate** (history only): a terminated session, or a decayed session risk score ≥ `block_score`, refuses the call (`detect.session-risk`).
+2. **Process scan**: descendants of the upstream pid are compared with `detection.process.allowed`/`suspicious` (new children only).
+3. The unchanged P6 pipeline runs (integrity, pin, policy, descriptor pinning, audit, forward, T4).
+4. **Record**: the outcome (allow or the P6 block rule) feeds the rules `rate.burst`, `denied.repeat`, `arg.mutation`, `protected.access`, `sequence.*`. Argument values are never stored, only key names, types, lengths, and a per-session salted MAC kept in memory.
+5. **Enforce** by severity: low/medium → log, high → block the call, critical → block and terminate the session. `monitor` mode never enforces and records the `wouldAction`.
+6. Detections are appended to `pincullis.detections.jsonl` (hash chain, `O_NOFOLLOW` append). A write failure, engine fault or a tampered log at startup denies the call / refuses to start.
+
+Details, rule table and platform matrix: README.

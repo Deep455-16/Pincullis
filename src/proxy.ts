@@ -9,7 +9,11 @@ import { canonical, type ToolDef } from "./pin.js";
 import { decide, extractWithheldEnvSecrets, isResolvedPathPermitted, type Block } from "./policy.js";
 import { pinPathForCall, releasePinnedPath, safeAppendAuditNoFollow, SafeFsError, verifyPinnedPathAfterCall, type PinnedPath } from "./safefs.js";
 import { SandboxUnavailableError } from "./sandbox.js";
-import { connect, listTools } from "./upstream.js";
+import { connect, getUpstreamPid, listTools } from "./upstream.js";
+import { DetectionEngine, defaultDetectionConfig, EvidenceChain, GENESIS_HASH, verifyEvidenceLog, type Detection, type Verdict } from "./detect.js";
+import { createProcessObserver, descendantsOf } from "./platform.js";
+import { readFileSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
 const relock = (p: Problem): Block => ({
@@ -61,10 +65,115 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     return { tools: live.filter((t) => !bad.has(t.name)) as (ToolDef & { inputSchema: { type: "object" } })[] };
   });
 
-  proxy.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  // P7 runtime threat detection. Detection only adds denials; it never relaxes P6 enforcement.
+  const detectionConfig = manifest.detection ?? { ...defaultDetectionConfig(), mode: "monitor" as const };
+  const engine = new DetectionEngine({ config: detectionConfig });
+  const evidenceFile = join(manifest.dir, "pincullis.detections.jsonl");
+  const evidenceStart = (): { prev: string; seq: number } => {
+    if (!existsSync(evidenceFile)) return { prev: GENESIS_HASH, seq: 0 };
+    const v = verifyEvidenceLog(readFileSync(evidenceFile, "utf8"));
+    if (!v.ok) throw new Error(`detection evidence log is corrupt or tampered (${v.problems[0]}); refusing to continue`);
+    return { prev: v.lastHash, seq: v.records };
+  };
+  let chain: EvidenceChain | undefined;
+  if (detectionConfig.mode !== "off") {
+    try {
+      const st = evidenceStart();
+      chain = new EvidenceChain(st.prev, st.seq);
+    } catch (e) {
+      refuse([{ rule: "detect.evidence-corrupt", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
+    }
+  }
+  const emit = (verdict: Verdict, eventId: string): void => {
+    for (const d of verdict.detections) {
+      const rec = chain!.seal({ server: serverName, sessionId: engine.sessionId, mode: detectionConfig.mode, sessionScore: verdict.sessionScore, action: verdict.action, wouldAction: verdict.wouldAction, eventId }, d);
+      safeAppendAuditNoFollow(evidenceFile, JSON.stringify(rec) + "\n"); // throws => caller fails closed
+      process.stderr.write(`pincullis detection ${rec.detectionId} ${rec.ruleId} severity=${rec.severity} action=${rec.action}\n`);
+    }
+  };
+  const seenPids = new Set<number>();
+  let observerFailureReported = false;
+  const observer = createProcessObserver();
+  const scanProcesses = (): Verdict | undefined => {
+    if (detectionConfig.mode === "off" || detectionConfig.process.monitor === "off") return undefined;
+    const root = getUpstreamPid(upstream);
+    if (root === undefined) return undefined;
+    try {
+      let worst: Verdict | undefined;
+      for (const p of descendantsOf(root, observer.snapshot())) {
+        if (seenPids.has(p.pid)) continue;
+        seenPids.add(p.pid);
+        const v = engine.recordProcess({ eventId: `proc-${randomUUID().slice(0, 8)}`, timestamp: Date.now(), sessionId: engine.sessionId, server: serverName, pid: p.pid, ppid: p.ppid, name: p.name });
+        emit(v, v.detections[0]?.eventIds[0] ?? "proc");
+        if (v.action !== "log") worst = v;
+      }
+      return worst;
+    } catch (e) {
+      const required = detectionConfig.process.monitor === "require";
+      if (!required && observerFailureReported) return undefined; // report a degraded observer once; do not accumulate risk
+      observerFailureReported = true;
+      const v = engine.recordObserverFailure(e instanceof Error ? e.message : String(e));
+      emit(v, "proc-observer");
+      return v.action !== "log" ? v : undefined;
+    }
+  };
+  const terminate = () => void proxy.close();
+
+  proxy.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name } = request.params;
+    const callArgs = request.params.arguments ?? {};
+    let blockedRule: string | undefined;
+    let inHandle = false;
+    const detBlock = (rule: string, what: string) => {
+      audit(name, "block", rule, what);
+      process.stderr.write(`BLOCKED ${name}: ${what} matches rule ${rule}.\n`);
+      return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${what} matches rule ${rule}. To allow: investigate the session; see pincullis.detections.jsonl.` }] };
+    };
+    try {
+      if (detectionConfig.mode !== "off") {
+        const gate = engine.gate();
+        if (!gate.allow) {
+          if (gate.terminate) setImmediate(terminate);
+          return detBlock("detect.session-risk", gate.reason);
+        }
+        const pv = scanProcesses();
+        if (pv && pv.action !== "log") {
+          if (pv.action === "terminate") setImmediate(terminate);
+          return detBlock(`detect.${pv.detections[0].ruleId}`, pv.detections[0].explanation);
+        }
+      }
+      inHandle = true;
+      const response = await handleCall(request.params, (rule) => { blockedRule = rule; });
+      inHandle = false;
+      if (detectionConfig.mode === "off") return response;
+      const ev = engine.newCall(serverName, name, callArgs, blockedRule ? "block" : "allow", blockedRule);
+      const verdict = engine.record(ev);
+      emit(verdict, ev.eventId);
+      if (verdict.action === "terminate") setImmediate(terminate);
+      if (verdict.action !== "log" && blockedRule !== undefined) {
+        // P6 already denied this call: keep its authoritative rule/message and annotate; escalation applies from the next call.
+        const d: Detection = verdict.detections[0];
+        const r = response as { content?: { type: string; text?: string }[] };
+        if (Array.isArray(r.content) && r.content[0]?.type === "text") r.content[0].text += ` [detection ${d.ruleId} severity=${d.severity}]`;
+        return response;
+      }
+      if (verdict.action !== "log") {
+        const d: Detection = verdict.detections[0];
+        return detBlock(`detect.${d?.ruleId ?? "session-risk"}`, d?.explanation ?? "session risk threshold exceeded");
+      }
+      return response;
+    } catch (e) {
+      // Fail closed: evidence write failure or detection engine fault denies the call.
+      if (inHandle) throw e; // pre-existing enforcement/upstream error semantics are unchanged
+      return detBlock("detect.fail-closed", e instanceof Error ? e.message.split("\n")[0].slice(0, 200) : "detection fault");
+    }
+  });
+
+  const handleCall = async (params: { name: string; arguments?: Record<string, unknown> }, noteBlock: (rule: string) => void) => {
     const { name } = params;
     const args = params.arguments ?? {};
     const block = (b: Block) => {
+      noteBlock(b.rule);
       audit(name, "block", b.rule, b.what);
       process.stderr.write(message(name, b) + "\n");
       return { isError: true, content: [{ type: "text" as const, text: message(name, b) }] };
@@ -140,7 +249,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
       }
     }
     return response;
-  });
+  };
 
   upstream.setNotificationHandler(ToolListChangedNotificationSchema, () => proxy.sendToolListChanged());
   upstream.onclose = () => process.exit(1);
