@@ -473,7 +473,7 @@ export function prepareVerifiedExecution(
       throw new Error(`BLOCKED server ${serverName}: executable "${integrity.command.resolvedPath}" changed during verification (rule launch.executable-changed)`);
     }
     if (isNativeBinary(buffer)) {
-      stagedDir = mkdtempSync(join(tmpdir(), "pincullis-bin-"));
+      stagedDir = realpathSync(mkdtempSync(join(tmpdir(), "pincullis-bin-")));
       chmodSync(stagedDir, 0o700);
       stagedBinaryPath = join(stagedDir, basename(integrity.command.resolvedPath));
       const mode = process.platform === "win32" ? 0o700 : 0o500;

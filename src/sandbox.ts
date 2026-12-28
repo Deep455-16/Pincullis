@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureExecutableIntegrity, resolveExecutablePath, type ExecutableIntegrity } from "./integrity.js";
 import type { ServerConfig } from "./manifest.js";
@@ -292,10 +292,12 @@ interface SandboxPolicyPaths {
   denyReadDirs: string[];
   denyReadFiles: string[];
   denyWriteFiles: string[];
+  symlinkAliases: Array<{ linkPath: string; targetPath: string }>;
   allowNetwork: boolean;
 }
 
 function deriveSandboxPaths(
+  execCommand: string,
   config: ServerConfig,
   cwd: string,
   env: Record<string, string>,
@@ -309,9 +311,17 @@ function deriveSandboxPaths(
   const denyReadDirs = new Set<string>();
   const denyReadFiles = new Set<string>();
   const denyWriteFiles = new Set<string>();
+  const symlinkAliases = new Map<string, string>();
 
   const realCwd = safeRealOrNull(cwd) ?? resolve(cwd);
   readDirs.add(sandboxTmp);
+
+  const addSymlinkAlias = (rawPath: string, resolvedTarget: string) => {
+    const lexRealCwd = isAbsolute(rawPath) ? resolve(rawPath) : resolve(realCwd, rawPath);
+    if (lexRealCwd !== resolvedTarget) symlinkAliases.set(lexRealCwd, resolvedTarget);
+    const lexOrigCwd = isAbsolute(rawPath) ? resolve(rawPath) : resolve(cwd, rawPath);
+    if (lexOrigCwd !== resolvedTarget) symlinkAliases.set(lexOrigCwd, resolvedTarget);
+  };
 
   // OS runtime libraries & system paths.
   if (process.platform === "darwin") {
@@ -326,6 +336,17 @@ function deriveSandboxPaths(
     writeFiles.add("/dev/null");
   }
 
+  // Always allow the actual command passed to spawn (e.g. staged binary copy from prepareVerifiedExecution).
+  const execCandidate = (execCommand.includes("/") || execCommand.includes("\\"))
+    ? (isAbsolute(execCommand) ? resolve(execCommand) : resolve(realCwd, execCommand))
+    : resolveExecutablePath(execCommand, realCwd, env.PATH);
+  const realExec = safeRealOrNull(execCandidate);
+  if (realExec && existsSync(realExec)) {
+    readFiles.add(realExec);
+    denyWriteFiles.add(realExec);
+    addSymlinkAlias(execCandidate, realExec);
+  }
+
   // Executable, shebang interpreter, and entrypoint pins (best-effort capture when called without lock integrity).
   let effectiveIntegrity = integrity;
   if (!effectiveIntegrity) {
@@ -333,11 +354,13 @@ function deriveSandboxPaths(
       effectiveIntegrity = captureExecutableIntegrity(config, realCwd, env);
     } catch {
       // Fallback: resolve command path only without failing connect() when no lockfile was provided.
-      const resolvedCmd = safeRealOrNull(resolveExecutablePath(config.command, realCwd, env.PATH));
-      if (resolvedCmd && existsSync(resolvedCmd)) {
-        readFiles.add(resolvedCmd);
-        denyWriteFiles.add(resolvedCmd);
-        for (const d of collectRuntimeDirs(resolvedCmd, realCwd)) readDirs.add(d);
+      const resolvedCmd = resolveExecutablePath(config.command, realCwd, env.PATH);
+      const realCmd = safeRealOrNull(resolvedCmd);
+      if (realCmd && existsSync(realCmd)) {
+        readFiles.add(realCmd);
+        denyWriteFiles.add(realCmd);
+        addSymlinkAlias(resolvedCmd, realCmd);
+        for (const d of collectRuntimeDirs(realCmd, realCwd)) readDirs.add(d);
       }
     }
   }
@@ -345,13 +368,16 @@ function deriveSandboxPaths(
   const pinnedFiles: string[] = [];
   if (effectiveIntegrity) {
     pinnedFiles.push(effectiveIntegrity.command.resolvedPath);
+    addSymlinkAlias(effectiveIntegrity.command.configuredPath, effectiveIntegrity.command.resolvedPath);
     for (const d of collectRuntimeDirs(effectiveIntegrity.command.resolvedPath, realCwd)) readDirs.add(d);
     if (effectiveIntegrity.shebangInterpreter) {
       pinnedFiles.push(effectiveIntegrity.shebangInterpreter.resolvedPath);
+      addSymlinkAlias(effectiveIntegrity.shebangInterpreter.configuredPath, effectiveIntegrity.shebangInterpreter.resolvedPath);
       for (const d of collectRuntimeDirs(effectiveIntegrity.shebangInterpreter.resolvedPath, realCwd)) readDirs.add(d);
     }
     for (const ep of effectiveIntegrity.entrypoints) {
       pinnedFiles.push(ep.resolvedPath);
+      addSymlinkAlias(ep.configuredPath, ep.resolvedPath);
       const support = collectNodeSupportPaths(ep.resolvedPath, realCwd);
       for (const f of support.files) readFiles.add(f);
       for (const d of support.dirs) readDirs.add(d);
@@ -380,13 +406,16 @@ function deriveSandboxPaths(
   const controlSet = new Set(CONTROL_FILES.map((n) => join(realCwd, n).toLowerCase()));
   for (const arg of config.args) {
     if (!arg || arg.startsWith("-")) continue;
-    const candidate = isAbsolute(arg) ? arg : resolve(realCwd, arg);
+    const candidate = isAbsolute(arg) ? resolve(arg) : resolve(realCwd, arg);
     const realCand = safeRealOrNull(candidate);
     if (!realCand) continue;
-    if (controlSet.has(realCand.toLowerCase())) continue;
+    if (controlSet.has(realCand.toLowerCase()) || controlSet.has(candidate.toLowerCase())) continue;
     try {
       const st = lstatSync(realCand);
-      if (st.isFile()) readFiles.add(realCand);
+      if (st.isFile()) {
+        readFiles.add(realCand);
+        addSymlinkAlias(arg, realCand);
+      }
     } catch {
       // ignore missing/inaccessible non-file arg tokens
     }
@@ -447,6 +476,7 @@ function deriveSandboxPaths(
     for (const p of config.sandbox.allow_read) {
       const r = safeRealOrNull(isAbsolute(p) ? p : resolve(realCwd, p));
       if (!r) continue;
+      addSymlinkAlias(p, r);
       try {
         if (existsSync(r) && lstatSync(r).isDirectory()) readDirs.add(r);
         else readFiles.add(r);
@@ -457,6 +487,7 @@ function deriveSandboxPaths(
     for (const p of config.sandbox.allow_write) {
       const r = safeRealOrNull(isAbsolute(p) ? p : resolve(realCwd, p));
       if (!r) continue;
+      addSymlinkAlias(p, r);
       try {
         if (existsSync(r) && lstatSync(r).isDirectory()) {
           readDirs.add(r);
@@ -518,6 +549,7 @@ function deriveSandboxPaths(
     denyReadDirs: [...denyReadDirs],
     denyReadFiles: [...denyReadFiles],
     denyWriteFiles: [...denyWriteFiles],
+    symlinkAliases: [...symlinkAliases.entries()].map(([linkPath, targetPath]) => ({ linkPath, targetPath })),
     allowNetwork,
   };
 }
@@ -542,6 +574,58 @@ function buildDarwinSbplProfile(paths: SandboxPolicyPaths, realCwd: string): str
   for (const f of paths.denyWriteFiles) lines.push(`(deny file-write* (literal "${escapeSbpl(f)}"))`);
   if (!paths.allowNetwork) lines.push("(deny network*)");
   return lines.join("\n") + "\n";
+}
+
+/** Builds bubblewrap CLI arguments preserving verified symlink aliases outside bind-mounted dirs. */
+export function buildLinuxBwrapArgs(
+  sandboxPaths: Pick<SandboxPolicyPaths, "readDirs" | "readFiles" | "writeDirs" | "writeFiles" | "symlinkAliases" | "allowNetwork">,
+  realCwd: string,
+  command: string,
+  args: string[],
+): string[] {
+  const bw: string[] = ["--die-with-parent"];
+  if (!sandboxPaths.allowNetwork) bw.push("--unshare-net");
+  const boundDirs: string[] = ["/dev", "/proc"];
+  const boundFiles = new Set<string>();
+  for (const d of sandboxPaths.readDirs) {
+    if (existsSync(d)) {
+      bw.push("--ro-bind", d, d);
+      boundDirs.push(d);
+    }
+  }
+  for (const f of sandboxPaths.readFiles) {
+    if (existsSync(f)) {
+      bw.push("--ro-bind", f, f);
+      boundFiles.add(f);
+    }
+  }
+  for (const d of sandboxPaths.writeDirs) {
+    if (existsSync(d)) {
+      bw.push("--bind", d, d);
+      boundDirs.push(d);
+    }
+  }
+  for (const f of sandboxPaths.writeFiles) {
+    if (existsSync(f)) {
+      bw.push("--bind", f, f);
+      boundFiles.add(f);
+    }
+  }
+  for (const { linkPath, targetPath } of sandboxPaths.symlinkAliases) {
+    if (!existsSync(targetPath)) continue;
+    if (boundFiles.has(linkPath)) continue;
+    const aliasParent = dirname(linkPath);
+    const realAliasParent = safeRealOrNull(aliasParent);
+    const coveredByMount = boundDirs.some((d) => {
+      if (!isInsideOrEqual(linkPath, d)) return false;
+      const realD = safeRealOrNull(d);
+      return Boolean(realAliasParent && realD && realAliasParent === resolve(realD, relative(d, aliasParent)));
+    });
+    if (coveredByMount) continue;
+    bw.push("--symlink", targetPath, linkPath);
+  }
+  bw.push("--dev-bind", "/dev", "/dev", "--proc", "/proc", "--dir", realCwd, "--chdir", realCwd, "--", command, ...args);
+  return bw;
 }
 
 function buildLinuxLandlockLauncher(paths: SandboxPolicyPaths, targetCmd: string, targetArgs: string[]): string {
@@ -696,7 +780,7 @@ export function wrapWithProcessSandbox(
     try { rmSync(sandboxTmp, { recursive: true, force: true }); } catch { /* ignore */ }
   };
 
-  const sandboxPaths = deriveSandboxPaths(config, cwd, env, sandboxTmp, integrity);
+  const sandboxPaths = deriveSandboxPaths(command, config, cwd, env, sandboxTmp, integrity);
   const childEnv: Record<string, string> = { ...env, TMPDIR: sandboxTmp };
   const cmdBin = basename(config.command).replace(/\.(cmd|exe)$/i, "").toLowerCase();
   if (!sandboxPaths.allowNetwork && cmdBin === "npx" && !childEnv.npm_config_offline) {
@@ -725,13 +809,7 @@ export function wrapWithProcessSandbox(
 
   if (probe.backend === "linux-bwrap") {
     const realCwd = safeRealOrNull(cwd) ?? resolve(cwd);
-    const bw: string[] = ["--die-with-parent"];
-    if (!sandboxPaths.allowNetwork) bw.push("--unshare-net");
-    for (const d of sandboxPaths.readDirs) if (existsSync(d)) bw.push("--ro-bind", d, d);
-    for (const f of sandboxPaths.readFiles) if (existsSync(f)) bw.push("--ro-bind", f, f);
-    for (const d of sandboxPaths.writeDirs) if (existsSync(d)) bw.push("--bind", d, d);
-    for (const f of sandboxPaths.writeFiles) if (existsSync(f)) bw.push("--bind", f, f);
-    bw.push("--dev-bind", "/dev", "/dev", "--proc", "/proc", "--dir", realCwd, "--chdir", realCwd, "--", command, ...args);
+    const bw = buildLinuxBwrapArgs(sandboxPaths, realCwd, command, args);
     return {
       command: "bwrap",
       args: bw,

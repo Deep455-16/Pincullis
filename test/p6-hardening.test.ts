@@ -30,7 +30,7 @@ import {
   safeReadFileNoFollow,
   verifyPinnedPathAfterCall,
 } from "../src/safefs.js";
-import { probePlatformSandbox, SandboxUnavailableError, wrapWithProcessSandbox } from "../src/sandbox.js";
+import { buildLinuxBwrapArgs, probePlatformSandbox, SandboxUnavailableError, wrapWithProcessSandbox } from "../src/sandbox.js";
 import { scan } from "../src/scan.js";
 import { connect, getRuntimeSecurityState } from "../src/upstream.js";
 import { generateReport, migrateReportV1ToV1_1, ReportError, validateReport, writeReportFile } from "../dist/report.js";
@@ -497,6 +497,75 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
         },
       },
     })).rejects.toThrow("launch.executable-changed");
+  }, 30_000);
+
+  it("preserves verified symlink aliases in Linux bwrap args and blocks symlink swaps end-to-end", async () => {
+    const dir = makeTmp("pc-p6-sym-");
+    const realSrv = join(dir, "real-srv.mjs");
+    const evilSrv = join(dir, "evil-srv.mjs");
+    const linkSrv = join(dir, "srv-link.mjs");
+    const mountedDir = join(dir, "mounted-dir");
+    mkdirSync(mountedDir);
+    const mountedTarget = join(mountedDir, "target.mjs");
+    const mountedLink = join(mountedDir, "alias.mjs");
+    writeFileSync(realSrv, makeServerScript("symlink-ok"));
+    writeFileSync(evilSrv, makeServerScript("symlink-evil"));
+    writeFileSync(mountedTarget, "ok");
+    symlinkSync(realSrv, linkSrv);
+    symlinkSync(mountedTarget, mountedLink);
+
+    const bwArgs = buildLinuxBwrapArgs(
+      {
+        readDirs: [mountedDir],
+        readFiles: [realSrv, mountedTarget],
+        writeDirs: [],
+        writeFiles: [],
+        symlinkAliases: [
+          { linkPath: linkSrv, targetPath: realSrv },
+          { linkPath: mountedLink, targetPath: mountedTarget },
+        ],
+        allowNetwork: false,
+      },
+      dir,
+      process.execPath,
+      [linkSrv],
+    );
+    const joinArgs = bwArgs.join("\n");
+    expect(joinArgs).toContain(`--ro-bind\n${realSrv}\n${realSrv}`);
+    expect(joinArgs).toContain(`--symlink\n${realSrv}\n${linkSrv}`);
+    expect(joinArgs).not.toContain(`--symlink\n${mountedTarget}\n${mountedLink}`);
+
+    const mf = join(dir, "pincullis.yaml");
+    writeFileSync(mf, stringify({
+      version: 1,
+      default: "deny",
+      servers: { s: { command: process.execPath, args: [linkSrv], env_allow: ["PATH"], tools: { ping: {} } } },
+    }));
+    const manifest = loadManifest(mf);
+    const lock = await createLock(manifest);
+    expect(await verify(manifest)).toEqual([]);
+
+    const client = await connect(manifest.servers.s, manifest.dir, {
+      serverName: "s",
+      integrity: serverIntegrity(lock, "s"),
+    });
+    try {
+      const res = await client.callTool({ name: "ping", arguments: {} });
+      const text = ((res.content as { text?: string }[] | undefined)?.[0]?.text) ?? "";
+      expect(text).toBe("symlink-ok");
+    } finally {
+      await client.close();
+    }
+
+    // Swap symlink target -> both verify() and connect() must block with launch.symlink-changed.
+    unlinkSync(linkSrv);
+    symlinkSync(evilSrv, linkSrv);
+    const probs = await verify(manifest);
+    expect(probs.some((p) => p.rule === "launch.symlink-changed")).toBe(true);
+    await expect(connect(manifest.servers.s, manifest.dir, {
+      serverName: "s",
+      integrity: serverIntegrity(lock, "s"),
+    })).rejects.toThrow("launch.symlink-changed");
   }, 30_000);
 });
 
