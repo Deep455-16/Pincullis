@@ -86,7 +86,7 @@ const goodEnv = (nonce: string) => ({
 });
 const text = (r: unknown) => ((r as { content?: { text?: string }[] }).content?.[0]?.text ?? "");
 
-afterAll(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+afterAll(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })));
 
 describe("P8 real gateway integration", () => {
   it("allows authenticated tool invocation and tool-list followed by call", async () => {

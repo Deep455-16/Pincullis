@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { verifyOwnerOnlyPermissions } from "../src/platform.js";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
@@ -249,7 +250,8 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     const out = join(dir, "report.html");
     const written = writeReportFile(out, "<html>ok</html>");
     expect(written).toBe(out);
-    expect(lstatSync(out).mode & 0o777).toBe(0o600);
+    if (process.platform === "win32") expect(verifyOwnerOnlyPermissions(out).ok).toBe(true);
+    else expect(lstatSync(out).mode & 0o777).toBe(0o600);
 
     expect(() => writeReportFile(`${dir}/../escape.json`, "{}")).toThrow(ReportError);
     expect(() => writeReportFile(`${out}\0.html`, "{}")).toThrow(ReportError);
@@ -275,7 +277,8 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     expect(mdText).toContain("# Pincullis Security Posture Report");
 
     execFileSync(process.execPath, [CLI, "report", dir, "--format", "html", "--output", htmlOut, "--no-suite"], { encoding: "utf8" });
-    expect(lstatSync(htmlOut).mode & 0o777).toBe(0o600);
+    if (process.platform === "win32") expect(verifyOwnerOnlyPermissions(htmlOut).ok).toBe(true);
+    else expect(lstatSync(htmlOut).mode & 0o777).toBe(0o600);
     expect(readFileSync(htmlOut, "utf8")).toContain("<!DOCTYPE html>");
 
     let strictExit = 0;

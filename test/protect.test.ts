@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { verifyOwnerOnlyPermissions } from "../src/platform.js";
 import { basePolicy, baseState } from "../src/attack/sandbox.js";
 import { createLock } from "../src/lock.js";
 import { loadManifest } from "../src/manifest.js";
@@ -100,12 +101,14 @@ describe("protect lifecycle", () => {
     expect(readFileSync(res.manifestPath, "utf8")).not.toContain(FAKE_SECRET);
 
     const backupDir = join(dir, BACKUP_DIR_NAME);
-    expect(lstatSync(backupDir).mode & 0o777).toBe(0o700);
+    if (process.platform === "win32") expect(verifyOwnerOnlyPermissions(backupDir).ok).toBe(true);
+    else expect(lstatSync(backupDir).mode & 0o777).toBe(0o700);
     expect(readFileSync(join(backupDir, ".gitignore"), "utf8")).toBe("*\n");
     const backups = listBackups(cfg);
     expect(backups).toHaveLength(1);
     const bPath = join(backupDir, backups[0]);
-    expect(lstatSync(bPath).mode & 0o777).toBe(0o600);
+    if (process.platform === "win32") expect(verifyOwnerOnlyPermissions(bPath).ok).toBe(true);
+    else expect(lstatSync(bPath).mode & 0o777).toBe(0o600);
     const bJson = JSON.parse(readFileSync(bPath, "utf8"));
     expect(bJson.metadata.pincullisVersion).toBe("0.1.0");
     expect(bJson.metadata.envKeys).toEqual(["API_TOKEN"]);

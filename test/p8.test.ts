@@ -29,7 +29,7 @@ const config = {
   permissions: [{ identity: "analyst", tools: [], allow: ["read_*"], deny: ["read_secret"], trust_min: "verified" as const }],
 };
 
-afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })));
 
 describe("P8 identity authorization", () => {
   it("authenticates and authorizes an explicit allow", () => {
