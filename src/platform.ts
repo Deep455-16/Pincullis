@@ -273,18 +273,44 @@ function icacls(args: string[]): { ok: boolean; stdout: string; reason: string }
   return { ok: !r.error && r.status === 0, stdout: r.stdout ?? "", reason: r.error?.message ?? `exit ${r.status}: ${(r.stderr || r.stdout || "").trim().slice(0, 200)}` };
 }
 
-/** Owner-only permissions: chmod on POSIX; protected NTFS DACL (owner, SYSTEM, Administrators) on Windows. Throws (fail closed) on failure. */
+/** Builds a strict protected owner-only SDDL DACL string (owner + SYSTEM + Administrators, zero inheritance). */
+export function buildWindowsOwnerOnlySddl(ownerSid: string, mode: number, isDir: boolean): string {
+  const sid = ownerSid.trim().toUpperCase();
+  if (!/^S-1-\d+(?:-\d+)+$/i.test(sid)) {
+    throw new Error(`invalid Windows owner SID: "${ownerSid}"`);
+  }
+  const flags = isDir ? "OICI" : "";
+  const ownMask = !isDir && mode === 0o500 ? "0x1200a9" : "FA";
+  const aces = [`(A;${flags};${ownMask};;;${sid})`];
+  if (sid !== "S-1-5-18") aces.push(`(A;${flags};FA;;;SY)`);
+  if (sid !== "S-1-5-32-544") aces.push(`(A;${flags};FA;;;BA)`);
+  return `D:P${aces.join("")}`;
+}
+
+/** Owner-only permissions: chmod on POSIX; full protected NTFS DACL replacement (owner, SYSTEM, Administrators) on Windows. Throws (fail closed) on failure. */
 export function applyOwnerOnlyPermissions(targetPath: string, mode: number, isDir?: boolean): void {
   if (process.platform !== "win32") {
     chmodSync(targetPath, mode);
     return;
   }
   const dir = isDir ?? lstatSync(targetPath).isDirectory();
-  const sid = getWindowsCurrentUserSid();
-  const own = dir ? "(OI)(CI)(F)" : mode === 0o500 ? "(RX)" : "(F)";
-  const full = dir ? "(OI)(CI)(F)" : "(F)";
-  const r = icacls([targetPath, "/inheritance:r", "/grant:r", `*${sid}:${own}`, `*S-1-5-18:${full}`, `*S-1-5-32-544:${full}`]);
-  if (!r.ok) throw new Error(`failed to apply owner-only Windows ACL on "${targetPath}": ${r.reason}`);
+  const resolved = resolve(targetPath);
+  const parent = dirname(resolved);
+  const base = basename(resolved);
+  if (!base || parent === resolved || /[\r\n\0]/.test(base)) {
+    throw new Error(`failed to apply owner-only Windows ACL on "${targetPath}": invalid path for icacls /restore`);
+  }
+  const sddl = buildWindowsOwnerOnlySddl(getWindowsCurrentUserSid(), mode, dir);
+  const tmp = mkdtempSync(join(tmpdir(), "pc-acl-"));
+  try {
+    const aclFile = join(tmp, "acl.txt");
+    const content = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${base}\r\n${sddl}\r\n`, "utf16le")]);
+    writeFileSync(aclFile, content);
+    const r = icacls([parent, "/restore", aclFile]);
+    if (!r.ok) throw new Error(`failed to apply owner-only Windows ACL on "${targetPath}": ${r.reason}`);
+  } finally {
+    removeTempDirSync(tmp);
+  }
 }
 
 /** Pure SDDL parser (testable on every OS): returns SIDs/aliases granted by Allow ACEs. Fails closed on empty/missing/unprotected/malformed DACLs. */

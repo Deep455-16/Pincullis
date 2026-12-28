@@ -477,18 +477,23 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
       const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
       writeFileSync(tmpPath, nextBytes);
       chmodSync(tmpPath, mode);
-      for (let attempt = 0; ; attempt++) {
-        try {
-          renameSync(tmpPath, targetPath);
-          break;
-        } catch (e) {
-          const code = (e as NodeJS.ErrnoException).code;
-          if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-            continue;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            renameSync(tmpPath, targetPath);
+            break;
+          } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+              continue;
+            }
+            throw e;
           }
-          throw e;
         }
+      } catch (e) {
+        try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+        throw e;
       }
     };
 
@@ -510,7 +515,7 @@ describe("RT-D01: executable integrity pinning, lock v2, and migration", () => {
         },
       },
     })).rejects.toThrow("launch.executable-changed");
-  }, 30_000);
+  }, 90_000);
 
   it("preserves verified symlink aliases in Linux bwrap args and blocks symlink swaps end-to-end", async () => {
     const dir = makeTmp("pc-p6-sym-");

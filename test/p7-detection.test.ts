@@ -17,6 +17,7 @@ import { loadManifest } from "../src/manifest.js";
 import { decide } from "../src/policy.js";
 import {
   applyOwnerOnlyPermissions,
+  buildWindowsOwnerOnlySddl,
   createProcessObserver,
   descendantsOf,
   detectCapabilities,
@@ -230,6 +231,20 @@ describe("P7 Windows ACL principal handling", () => {
     expect(parseWindowsSddlAllowSids("O:SYG:SY").ok).toBe(false);
     expect(parseWindowsSddlAllowSids("D:P").ok).toBe(false);
     expect(parseWindowsSddlAllowSids("D:P(A;bad)").ok).toBe(false);
+  });
+
+  it("builds strict protected owner-only SDDL DACLs for files, exec files, and directories", () => {
+    const owner = "S-1-5-21-1-2-1001";
+    for (const [mode, isDir, expectMask] of [[0o600, false, "FA"], [0o500, false, "0x1200a9"], [0o700, true, "FA"]] as const) {
+      const sddl = buildWindowsOwnerOnlySddl(owner, mode, isDir);
+      expect(sddl.startsWith("D:P(")).toBe(true);
+      expect(sddl).toContain(expectMask);
+      if (isDir) expect(sddl).toContain(";OICI;");
+      const parsed = parseWindowsSddlAllowSids(sddl);
+      expect(parsed.ok).toBe(true);
+      expect(parsed.allowSids.every((s) => windowsSddlPrincipalAllowed(owner, s))).toBe(true);
+    }
+    expect(() => buildWindowsOwnerOnlySddl("bad-sid", 0o600, false)).toThrow(/invalid Windows owner SID/);
   });
 
   it.runIf(process.platform === "win32")("enforces and verifies native Windows owner-only ACLs and rejects grants and inheritance", () => {
