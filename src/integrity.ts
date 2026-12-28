@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
   accessSync,
-  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -18,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ServerConfig } from "./manifest.js";
+import { applyOwnerOnlyPermissions } from "./platform.js";
 import { safeReadFileBufferNoFollow } from "./safefs.js";
 
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
@@ -73,9 +73,10 @@ const SCRIPT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts",
 const sha256Buf = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
 
 /** Builds the exact filtered environment passed to upstream servers (shared by lock, verify, scan, run). */
-export function buildEffectiveEnv(config: ServerConfig, cwd: string): Record<string, string> {
+export function buildEffectiveEnv(config: ServerConfig, cwd: string, reservedEnvNames: ReadonlySet<string> = new Set(["PINCULLIS_IDENTITY", "PINCULLIS_AUTH_TOKEN", "PINCULLIS_P8_AUDIT_KEY"])): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of config.env_allow) {
+    if (reservedEnvNames.has(key)) continue;
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
@@ -180,6 +181,8 @@ function parseShebang(buf: Buffer): string | undefined {
     }
     return undefined;
   }
+  // Windows paths may contain spaces (e.g. C:\Program Files\nodejs\node.exe).
+  if (looksLikeExistingFile(line)) return line;
   return parts[0];
 }
 
@@ -426,6 +429,33 @@ export function verifyExecutableIntegrityStatic(
 }
 
 /**
+ * Windows cannot execute shebang scripts directly with spawn(shell:false). When the command is a script with a
+ * shebang, launch the interpreter explicitly, resolved ONLY under the allowed PATH (fail closed otherwise).
+ */
+function resolveWindowsShebangLaunch(
+  serverName: string,
+  execCommand: string,
+  args: string[],
+  env: Record<string, string>,
+): { command: string; args: string[] } | undefined {
+  if (process.platform !== "win32") return undefined;
+  if (!looksLikeExistingFile(execCommand)) return undefined;
+  let header: Buffer;
+  try {
+    header = safeReadFileBufferNoFollow(realpathSync(execCommand), { rejectHardlinks: false, allowDarwinSystemRoots: true, maxBytes: 64 * 1024 * 1024 }).buffer.subarray(0, 512);
+  } catch {
+    return undefined;
+  }
+  const target = parseShebang(header);
+  if (!target) return undefined;
+  const interp = resolveExecutablePath(target, dirname(execCommand), env.PATH ?? "");
+  if (!isExecutableFile(interp) || (!/[\\/]/.test(target) && interp === target)) {
+    throw new Error(`BLOCKED server ${serverName}: shebang interpreter "${target}" cannot be resolved under allowed PATH (rule launch.executable-missing)`);
+  }
+  return { command: interp, args: [execCommand, ...args] };
+}
+
+/**
  * Verifies executable integrity right before execution and, for standalone native
  * binaries (<= 32 MiB, non-interpreter), stages the verified in-memory bytes into
  * a sealed 0500 private file so spawn() executes the verified copy directly.
@@ -441,9 +471,10 @@ export function prepareVerifiedExecution(
   const resolvedCmd = resolveExecutablePath(config.command, cwd, effectivePath);
 
   if (!integrity) {
+    const ws = resolveWindowsShebangLaunch(serverName, resolvedCmd, config.args, env);
     return {
-      command: config.command,
-      args: config.args,
+      command: ws?.command ?? config.command,
+      args: ws?.args ?? config.args,
       reverify: () => [],
       cleanup: () => {},
     };
@@ -474,8 +505,10 @@ export function prepareVerifiedExecution(
     }
     if (isNativeBinary(buffer)) {
       stagedDir = realpathSync(mkdtempSync(join(tmpdir(), "pincullis-bin-")));
-      chmodSync(stagedDir, 0o700);
-      stagedBinaryPath = join(stagedDir, basename(integrity.command.resolvedPath));
+      applyOwnerOnlyPermissions(stagedDir, 0o700, true);
+      const baseName = basename(integrity.command.resolvedPath);
+      const stagedName = process.platform === "win32" && !baseName.toLowerCase().endsWith(".exe") ? `${baseName}.exe` : baseName;
+      stagedBinaryPath = join(stagedDir, stagedName);
       const mode = process.platform === "win32" ? 0o700 : 0o500;
       const fd = openSync(stagedBinaryPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), mode);
       try {
@@ -488,6 +521,7 @@ export function prepareVerifiedExecution(
       } finally {
         closeSync(fd);
       }
+      if (process.platform === "win32") applyOwnerOnlyPermissions(stagedBinaryPath, 0o500, false);
       execCommand = stagedBinaryPath;
     }
   }
@@ -498,6 +532,17 @@ export function prepareVerifiedExecution(
       stagedDir = undefined;
     }
   };
+
+  const winShebang = resolveWindowsShebangLaunch(serverName, execCommand, config.args, env);
+  if (winShebang) {
+    return {
+      command: winShebang.command,
+      args: winShebang.args,
+      stagedBinaryPath,
+      reverify: () => verifyExecutableIntegrityStatic(serverName, integrity, config, cwd, env),
+      cleanup,
+    };
+  }
 
   return {
     command: execCommand,

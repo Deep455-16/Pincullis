@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -15,6 +14,7 @@ import { z } from "zod";
 import { createLock, launchProblem, lockPath, readLock, verify } from "./lock.js";
 import { loadManifest, type Manifest } from "./manifest.js";
 import { canonical, launchHash } from "./pin.js";
+import { applyOwnerOnlyPermissions, verifyOwnerOnlyPermissions } from "./platform.js";
 import { realPathOf } from "./policy.js";
 import { safeAtomicWriteNoFollow, SafeFsError, safeReadFileNoFollow } from "./safefs.js";
 import { parsePincullisWrapper, redactArgs, redactUrl, staticUnpinnedReason } from "./scan.js";
@@ -205,14 +205,20 @@ function validateTargetPath(rawPath: string, cwd: string): { resolved: string; r
   if (rawPath.includes("\0") || rawPath.split(/[\\/]/).includes("..")) {
     throw new ProtectError("path.traversal", `path "${rawPath}" contains traversal or NUL byte`);
   }
+  if (process.platform === "win32") {
+    if (/^\\\\[.?]\\/.test(rawPath) || /^\/\/[.?]\//.test(rawPath)) throw new ProtectError("path.invalid", `Win32 device paths are not allowed: "${rawPath}"`);
+    if (/^[A-Za-z]:(?![\\/])/.test(rawPath)) throw new ProtectError("path.invalid", `drive-relative path "${rawPath}" is not allowed`);
+    if (rawPath.replace(/^[A-Za-z]:[\\/]/, "").includes(":")) throw new ProtectError("path.invalid", `alternate data stream path "${rawPath}" is not allowed`);
+  }
   const expanded = expandHome(rawPath);
   const resolved = resolve(cwd, expanded);
 
   // Check every existing path component with lstatSync, allowing macOS root symlinks (/tmp, /var, /etc).
   const normalized = resolved.split(sep).filter(Boolean);
-  let cur = resolved.startsWith("/") ? "/" : "";
-  for (let i = 0; i < normalized.length; i++) {
-    cur = cur === "/" ? `/${normalized[i]}` : join(cur, normalized[i]);
+  const driveRoot = resolved.match(/^[A-Za-z]:\\/)?.[0];
+  let cur = resolved.startsWith("/") ? "/" : (driveRoot ?? "");
+  for (let i = driveRoot ? 1 : 0; i < normalized.length; i++) {
+    cur = cur === "/" ? `/${normalized[i]}` : cur.endsWith(sep) ? `${cur}${normalized[i]}` : `${cur}${sep}${normalized[i]}`;
     let st;
     try {
       st = lstatSync(cur);
@@ -444,11 +450,9 @@ function assertOwnerOnlyMode(path: string, kind: string): void {
   if (st.isSymbolicLink()) {
     throw new ProtectError("path.symlink", `refusing to use symlinked ${kind} "${path}"`);
   }
-  if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
-    throw new ProtectError(
-      "backup.insecure-permissions",
-      `${kind} "${path}" has overly permissive mode ${(st.mode & 0o777).toString(8)} (expected owner-only)`,
-    );
+  const check = verifyOwnerOnlyPermissions(path);
+  if (!check.ok) {
+    throw new ProtectError("backup.insecure-permissions", `${kind} "${path}" has insecure permissions: ${check.reason}`);
   }
 }
 
@@ -461,7 +465,7 @@ function ensureBackupDir(realConfigPath: string): string {
     }
   } else {
     mkdirSync(dir, { mode: 0o700 });
-    if (process.platform !== "win32") chmodSync(dir, 0o700);
+    applyOwnerOnlyPermissions(dir, 0o700, true);
   }
   const gitignorePath = join(dir, ".gitignore");
   if (!existsSync(gitignorePath)) {
@@ -493,12 +497,7 @@ function readVerifiedBackup(filePath: string, expectedConfigPath: string, expect
   if (!st.isFile()) {
     throw new ProtectError("backup.corrupted", `backup "${filePath}" is not a regular file`);
   }
-  if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
-    throw new ProtectError(
-      "backup.insecure-permissions",
-      `backup "${filePath}" has overly permissive mode ${(st.mode & 0o777).toString(8)} (expected 0600)`,
-    );
-  }
+  assertOwnerOnlyMode(filePath, "backup");
 
   let raw: string;
   try {

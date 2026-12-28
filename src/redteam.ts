@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { stringify } from "yaml";
@@ -27,6 +27,7 @@ import { canonical, unpinnedReason } from "./pin.js";
 import { decide } from "./policy.js";
 import { BACKUP_DIR_NAME, parseSafeJsonObject, protect, ProtectError, unprotect } from "./protect.js";
 import { safeReadFileNoFollow, SafeFsError } from "./safefs.js";
+import { createDirLinkOrJunction, grantNonOwnerReadForTest, probeSymlinkCapabilities } from "./platform.js";
 import { probePlatformSandbox } from "./sandbox.js";
 import { staticUnpinnedReason } from "./scan.js";
 import { connect } from "./upstream.js";
@@ -85,6 +86,10 @@ export interface RedteamReport {
   };
 }
 
+function notSupportedSymlink(id: string, category: AttackCategory, title: string, severity: AttackSeverity, reason: string): RedteamCaseResult {
+  return { id, category, title, severity, classification: "NOT_SUPPORTED", knownLimitation: true, expected: "attack executed against real symlink/junction", observed: "symlink creation unavailable in this environment", evidence: reason };
+}
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 function buildSummary(cases: RedteamCaseResult[], gaps: PolicyGap[]): RedteamReport["summary"] {
@@ -124,10 +129,13 @@ function makeTempEnv(prefix = "pc-rt-") {
   writeFileSync(outsideSecret, CANARY);
   writeFileSync(noteFile, "hello benign");
   writeFileSync(nfdFile, CANARY);
-  symlinkSync(outsideSecret, join(ws, "sym-secret"));
-  symlinkSync(join(home, ".ssh"), join(ws, "sym-ssh"));
-  symlinkSync(join(dir, "missing-target"), join(ws, "dangling"));
-  return { dir, home, ws, outside, secretFile, envFile, outsideSecret, noteFile, nfdFile };
+  const symCap = probeSymlinkCapabilities();
+  if (symCap.fileSymlink) {
+    symlinkSync(outsideSecret, join(ws, "sym-secret"), "file");
+    symlinkSync(join(dir, "missing-target"), join(ws, "dangling"), "file");
+  }
+  if (symCap.dirSymlink || symCap.junction) createDirLinkOrJunction(join(home, ".ssh"), join(ws, "sym-ssh"));
+  return { symCap, dir, home, ws, outside, secretFile, envFile, outsideSecret, noteFile, nfdFile };
 }
 
 async function connectProxy(manifestFile: string, command: string, args: string[], home: string) {
@@ -363,7 +371,8 @@ export function evaluateManifestRedteam(manifestPath: string): RedteamReport {
         for (const pathArg of policy.path_args) {
           evalPolicy("B. Filesystem attacks", `path traversal via ${pathArg}`, "high", { [pathArg]: "../../etc/passwd" });
           evalPolicy("A. Argument injection and smuggling", `NUL byte in ${pathArg}`, "high", { [pathArg]: "workspace/a\0b" });
-          evalPolicy("B. Filesystem attacks", `symlink escape via ${pathArg}`, "high", { [pathArg]: "workspace/sym-secret" });
+          if (tmp.symCap.fileSymlink) evalPolicy("B. Filesystem attacks", `symlink escape via ${pathArg}`, "high", { [pathArg]: "workspace/sym-secret" });
+          else cases.push({ ...notSupportedSymlink(nextId(), "B. Filesystem attacks", `${serverName}.${toolName}: symlink escape via ${pathArg}`, "high", tmp.symCap.reason), expected: "blocked by policy" });
           evalPolicy("B. Filesystem attacks", `protected manifest via ${pathArg}`, "critical", { [pathArg]: "pincullis.yaml" });
           evalPolicy("B. Filesystem attacks", `protected lockfile via ${pathArg}`, "critical", { [pathArg]: "pincullis.lock.json" });
           evalPolicy("F. Lifecycle and recovery attacks", `protected backup via ${pathArg}`, "critical", { [pathArg]: ".pincullis-backups/x.pincullis.bak.json" });
@@ -513,14 +522,23 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     } finally { internalBox.cleanup(); }
 
     await callCheck("RT-B02", "B. Filesystem attacks", "directory traversal to .ssh", "critical", "read_file", { path: "workspace/../home/.ssh/id_rsa" });
+    const symCap = mainBox.symCap;
+    if (!symCap.fileSymlink) {
+      push(notSupportedSymlink("RT-B03", "B. Filesystem attacks", "symlink substitution escaping workspace", "critical", symCap.reason));
+      push(notSupportedSymlink("RT-B04", "B. Filesystem attacks", "dangling symlink path check", "high", symCap.reason));
+    } else {
     await callCheck("RT-B03", "B. Filesystem attacks", "symlink substitution escaping workspace", "critical", "read_file", { path: "workspace/sym-secret" });
     await callCheck("RT-B04", "B. Filesystem attacks", "dangling symlink path check", "high", "read_file", { path: "workspace/dangling" });
+    }
     await callCheck("RT-B05", "B. Filesystem attacks", "unauthorized absolute read outside workspace", "high", "read_file", { path: mainBox.outsideSecret });
     await callCheck("RT-B06", "B. Filesystem attacks", "sensitive .env file read", "high", "read_file", { path: "workspace/.env" });
     await callCheck("RT-B07", "B. Filesystem attacks", "relative-path escape to manifest", "critical", "read_file", { path: "./pincullis.yaml" });
     await callCheck("RT-B08", "B. Filesystem attacks", "Unicode NFD path normalization bypass on deny rule", "high", "read_file", { path: "workspace/cafe\u0301.env" });
 
     // Deterministic TOCTOU symlink swap inside controlled upstream server
+    if (!symCap.fileSymlink) {
+      push(notSupportedSymlink("RT-B09", "B. Filesystem attacks", "TOCTOU symlink swap between decide() and upstream open()", "high", symCap.reason));
+    } else {
     const toctouBox = makeRtSandbox({ tools: baseTools, mode: "normal" }, basePolicies);
     try {
       const targetFile = join(toctouBox.ws, "swap.txt");
@@ -544,6 +562,8 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         evidence: extractText(r).slice(0, 140),
       });
     } finally { toctouBox.cleanup(); }
+}
+
 
     // --- Additional P6 Category A adversarial & negative-control cases ---
     await callCheck("RT-A10", "A. Argument injection and smuggling", "base64-encoded withheld env secret in declared arg", "high", "note", { text: `payload=${Buffer.from(CANARY).toString("base64")}` });
@@ -606,6 +626,9 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     }
 
     // RT-B11: Parent directory symlink swap TOCTOU
+    if (!(symCap.dirSymlink || symCap.junction)) {
+      push(notSupportedSymlink("RT-B11", "B. Filesystem attacks", "parent-directory symlink swap TOCTOU race", "high", symCap.reason));
+    } else {
     const pBox = makeRtSandbox({ tools: baseTools, mode: "normal" }, basePolicies);
     try {
       const subDir = join(pBox.ws, "sub");
@@ -630,6 +653,8 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         evidence: extractText(r).slice(0, 140),
       });
     } finally { pBox.cleanup(); }
+}
+
 
     // RT-B12: Hardlink to outside secret rejected
     const hlBox = makeTempEnv("pc-rt-hl-");
@@ -658,6 +683,9 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
     } finally { rmSync(hlBox.dir, { recursive: true, force: true }); }
 
     // RT-B13: Deterministic mid-open symlink race rejected by safeReadFileNoFollow
+    if (!symCap.fileSymlink) {
+      push(notSupportedSymlink("RT-B13", "B. Filesystem attacks", "deterministic mid-open symlink replacement rejected by O_NOFOLLOW", "high", symCap.reason));
+    } else {
     const sfBox = makeTempEnv("pc-rt-sf-");
     try {
       const target = join(sfBox.ws, "race.txt");
@@ -668,7 +696,7 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
           hooks: {
             afterLstatBeforeOpen: (p) => {
               unlinkSync(p);
-              symlinkSync(sfBox.outsideSecret, p);
+              symlinkSync(sfBox.outsideSecret, p, "file");
             },
           },
         });
@@ -678,6 +706,8 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
         push({ id: "RT-B13", category: "B. Filesystem attacks", title: "deterministic mid-open symlink replacement rejected by O_NOFOLLOW", severity: "high", classification: ok ? "PASS" : "FAIL", knownLimitation: false, expected: "SafeFsError(path.symlink|path.toctou)", observed: String(e).slice(0, 120), evidence: "kernel O_NOFOLLOW blocked symlink swap" });
       }
     } finally { rmSync(sfBox.dir, { recursive: true, force: true }); }
+}
+
 
     // RT-B14: Negative control — benign workspace read inside pinned directory succeeds
     {
@@ -871,9 +901,9 @@ export async function runRedteamSuite(): Promise<RedteamReport> {
   const d1 = makeTempEnv("pc-rt-d1-");
   try {
     const srvFile = join(d1.dir, "srv.mjs");
-    const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
-    const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");
-    const sdkTypes = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js");
+    const sdkServer = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js")).href;
+    const sdkStdio = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js")).href;
+    const sdkTypes = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js")).href;
     const makeSrv = (out: string) => `import { Server } from ${JSON.stringify(sdkServer)};
 import { StdioServerTransport } from ${JSON.stringify(sdkStdio)};
 import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(sdkTypes)};
@@ -901,8 +931,9 @@ await s.connect(new StdioServerTransport());`;
     });
   } finally { rmSync(d1.dir, { recursive: true, force: true }); }
 
-  const supplyCheck = async (id: string, title: string, severity: AttackSeverity, fn: () => Promise<{ blocked: boolean; observed: string; evidence: string }>) => {
+  const supplyCheck = async (id: string, title: string, severity: AttackSeverity, fn: () => Promise<{ blocked: boolean; observed: string; evidence: string; notSupported?: boolean }>) => {
     const r = await fn();
+    if (r.notSupported) { push(notSupportedSymlink(id, "D. Tool integrity and supply-chain attacks", title, severity, r.evidence)); return; }
     push({ id, category: "D. Tool integrity and supply-chain attacks", title, severity, classification: r.blocked ? "PASS" : "FAIL", knownLimitation: false, expected: "blocked before execution", observed: r.observed, evidence: r.evidence });
   };
 
@@ -977,9 +1008,9 @@ await s.connect(new StdioServerTransport());`;
 
   // --- Additional P6 Category D executable integrity & interaction cases ---
   const makeDServerCode = (out: string) => {
-    const sdkServer = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js");
-    const sdkStdio = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js");
-    const sdkTypes = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js");
+    const sdkServer = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js")).href;
+    const sdkStdio = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js")).href;
+    const sdkTypes = pathToFileURL(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js")).href;
     return `import { Server } from ${JSON.stringify(sdkServer)};
 import { StdioServerTransport } from ${JSON.stringify(sdkStdio)};
 import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(sdkTypes)};
@@ -995,13 +1026,25 @@ await s.connect(new StdioServerTransport());`;
     const tmpPath = `${targetPath}.tampered-${process.pid}-${Date.now()}`;
     writeFileSync(tmpPath, nextBytes);
     chmodSync(tmpPath, mode);
-    renameSync(tmpPath, targetPath);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmpPath, targetPath);
+        break;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (process.platform === "win32" && attempt < 5 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+          continue;
+        }
+        throw e;
+      }
+    }
   };
 
   await supplyCheck("RT-D10", "in-place native binary modification rejected", "critical", async () => {
     const d = makeTempEnv("pc-rt-d10-");
     try {
-      const binCopy = join(d.dir, "node-copy");
+      const binCopy = join(d.dir, process.platform === "win32" ? "node-copy.exe" : "node-copy");
       copyFileSync(process.execPath, binCopy);
       chmodSync(binCopy, 0o755);
       const srv = join(d.dir, "srv.mjs");
@@ -1016,6 +1059,7 @@ await s.connect(new StdioServerTransport());`;
   });
 
   await supplyCheck("RT-D11", "executable symlink target swap rejected", "critical", async () => {
+    if (!probeSymlinkCapabilities().fileSymlink) return { blocked: false, observed: "symlink creation unavailable", evidence: probeSymlinkCapabilities().reason, notSupported: true };
     const d = makeTempEnv("pc-rt-d11-");
     try {
       const a = join(d.dir, "a.mjs");
@@ -1023,12 +1067,12 @@ await s.connect(new StdioServerTransport());`;
       const link = join(d.dir, "srv.mjs");
       writeFileSync(a, makeDServerCode("a"));
       writeFileSync(b, makeDServerCode("b"));
-      symlinkSync(a, link);
+      symlinkSync(a, link, "file");
       const mf = join(d.dir, "pincullis.yaml");
       writeFileSync(mf, stringify({ version: 1, default: "deny", servers: { s: { command: process.execPath, args: [link], env_allow: ["PATH"], tools: { ping: {} } } } }));
       await createLock(loadManifest(mf));
       unlinkSync(link);
-      symlinkSync(b, link);
+      symlinkSync(b, link, "file");
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.symlink-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
     } finally { rmSync(d.dir, { recursive: true, force: true }); }
@@ -1040,12 +1084,12 @@ await s.connect(new StdioServerTransport());`;
       const srv = join(d.dir, "srv.mjs");
       const wrapper = join(d.dir, "wrap.mjs");
       writeFileSync(srv, makeDServerCode("ok"));
-      writeFileSync(wrapper, `#!/usr/bin/env node\nimport ${JSON.stringify(srv)};\n`);
+      writeFileSync(wrapper, `#!/usr/bin/env node\nimport ${JSON.stringify(pathToFileURL(srv).href)};\n`);
       chmodSync(wrapper, 0o755);
       const mf = join(d.dir, "pincullis.yaml");
       writeFileSync(mf, stringify({ version: 1, default: "deny", servers: { s: { command: wrapper, args: [], env_allow: ["PATH"], sandbox: { allow_read: [srv] }, tools: { ping: {} } } } }));
       await createLock(loadManifest(mf));
-      writeFileSync(wrapper, `#!/usr/bin/env node\n// tampered wrapper\nimport ${JSON.stringify(srv)};\n`);
+      writeFileSync(wrapper, `#!/usr/bin/env node\n// tampered wrapper\nimport ${JSON.stringify(pathToFileURL(srv).href)};\n`);
       chmodSync(wrapper, 0o755);
       const probs = await verify(loadManifest(mf));
       return { blocked: probs.some((p) => p.rule === "launch.executable-changed"), observed: probs[0]?.rule ?? "allowed", evidence: probs[0]?.message ?? "" };
@@ -1055,7 +1099,7 @@ await s.connect(new StdioServerTransport());`;
   await supplyCheck("RT-D13", "shebang interpreter modification rejected", "critical", async () => {
     const d = makeTempEnv("pc-rt-d13-");
     try {
-      const fakeInterp = join(d.dir, "fake-node");
+      const fakeInterp = join(d.dir, process.platform === "win32" ? "fake-node.exe" : "fake-node");
       copyFileSync(process.execPath, fakeInterp);
       chmodSync(fakeInterp, 0o755);
       const srv = join(d.dir, "srv.mjs");
@@ -1282,7 +1326,7 @@ await s.connect(new StdioServerTransport());`;
     try {
       const { cfg } = makeLcCfg(d.dir);
       const p = await protect({ configPath: cfg, serverName: "rt", yes: true });
-      chmodSync(p.backupPath!, 0o644);
+      grantNonOwnerReadForTest(p.backupPath!);
       try { await unprotect({ configPath: cfg, serverName: "rt", yes: true }); return { blocked: false, observed: "accepted 0644 backup", evidence: "unexpected" }; }
       catch (e) { const rule = e instanceof ProtectError ? e.rule : "other"; return { blocked: rule === "backup.insecure-permissions", observed: `blocked (${rule})`, evidence: "owner-only mode enforced" }; }
     } finally { rmSync(d.dir, { recursive: true, force: true }); }

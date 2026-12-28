@@ -323,3 +323,13 @@ Process monitoring is polling-based: it is evaluated before each call and sees o
 ### Validation status
 
 Local (macOS, Node, this repo): lint, build, full `npm test`, `npm run redteam`, `verify` pass; the Linux and Windows specific branches are exercised only by the CI matrix (ubuntu/macos/windows x Node 20/22, `fail-fast: false`). Remote CI results are not recorded here; check the Actions tab for the commit.
+
+## P8: identity-aware authorization and trust enforcement
+
+P8 is an optional, additive identity/authentication/authorization/trust layer.
+Enable it with an explicit `p8:` manifest block; P1-P7 behavior is unchanged
+when P8 is absent. See [P8_SPECIFICATION.md](P8_SPECIFICATION.md),
+[P8_ARCHITECTURE.md](P8_ARCHITECTURE.md), and
+[P8_IMPLEMENTATION.md](P8_IMPLEMENTATION.md).
+
+P8 audit authentication requires a deployment-protected key in `PINCULLIS_P8_AUDIT_KEY` (or the configured `audit_key_env`) and P8 control variables are not passed upstream. P8 is process-context and process-local replay based; native transport/session identity and distributed replay coordination require deployment integration and are not claimed here.

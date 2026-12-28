@@ -1,21 +1,63 @@
 name: ci
-on: [push, pull_request]
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 jobs:
-  test:
+  p7:
+    name: P7 (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [20, 22]
+        node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: "${{ matrix.node }}", cache: npm }
+        with:
+          node-version: "${{ matrix.node }}"
+          cache: npm
       - run: npm ci --engine-strict
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - name: P7 security regression verification (PASS/FAIL)
+        run: node dist/cli.js verify -m examples/pincullis.yaml
       - run: npm run redteam
-      - run: node dist/cli.js verify -m examples/pincullis.yaml
       - run: node dist/cli.js platform
+      - name: Windows official filesystem live-test limitation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests may remain gated by Pincullis''s no-shell npx launch boundary"'
+
+  p8:
+    name: P8 (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "${{ matrix.node }}"
+          cache: npm
+      - run: npm ci --engine-strict
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - name: P8 dedicated tests (PASS/FAIL)
+        run: npx vitest run test/p8.test.ts test/p8-integration.test.ts
+      - name: P7 verification under P8 job (PASS/FAIL)
+        run: node dist/cli.js verify -m examples/pincullis.yaml
+      - run: npm run redteam
+      - run: node dist/cli.js platform
+      - name: Windows official filesystem live-test limitation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests may remain gated by Pincullis''s no-shell npx launch boundary"'

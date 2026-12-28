@@ -14,6 +14,7 @@ import { DetectionEngine, defaultDetectionConfig, EvidenceChain, GENESIS_HASH, v
 import { createProcessObserver, descendantsOf } from "./platform.js";
 import { readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { P8Authorizer, p8ReservedEnvNames } from "./p8.js";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
 const relock = (p: Problem): Block => ({
@@ -30,10 +31,16 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   const auditFile = join(manifest.dir, "pincullis.audit.jsonl");
   const audit = (tool: string, decision: "allow" | "block" | "observe", rule: string, reason: string) =>
     safeAppendAuditNoFollow(auditFile, JSON.stringify({ timestamp: new Date().toISOString(), server: serverName, tool, decision, rule, reason }) + "\n");
+  const p8AuditFile = join(manifest.dir, "pincullis.p8.audit.jsonl");
+  const p8Reserved = manifest.p8 ? p8ReservedEnvNames(manifest.p8) : new Set<string>(["PINCULLIS_IDENTITY", "PINCULLIS_AUTH_TOKEN", "PINCULLIS_P8_AUDIT_KEY"]);
+  const p8 = manifest.p8 ? new P8Authorizer(manifest.p8, p8AuditFile) : undefined;
   const refuse = (problems: Problem[]) => {
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);
     throw new Error("Pincullis refused to start:\n" + problems.map((p) => `${message(p.tool, relock(p))}\n${p.message}`).join("\n"));
   };
+  try { p8?.start(); } catch (e) {
+    refuse([{ rule: "p8.audit-invalid", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
+  }
 
   const launch = launchProblem(lock, serverName, config, manifest.dir);
   if (launch) refuse([launch]);
@@ -43,7 +50,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
 
   let upstream;
   try {
-    upstream = await connect(config, manifest.dir, { serverName, integrity });
+    upstream = await connect(config, manifest.dir, { serverName, integrity, reservedEnvNames: p8Reserved });
   } catch (e) {
     if (e instanceof SandboxUnavailableError) {
       refuse([{ rule: e.rule, tool: serverName, message: e.message }]);
@@ -62,6 +69,13 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     const problems = checkAll(lock, serverName, live);
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);
     const bad = new Set(problems.map((p) => p.tool));
+    if (p8 && manifest.p8?.mode === "enforce") {
+      for (const tool of live) {
+        const decision = p8.authorize(tool.name, Date.now(), process.env, false);
+        p8.audit(decision, tool.name);
+        if (!decision.allow) bad.add(tool.name);
+      }
+    }
     return { tools: live.filter((t) => !bad.has(t.name)) as (ToolDef & { inputSchema: { type: "object" } })[] };
   });
 
@@ -122,6 +136,19 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   proxy.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name } = request.params;
     const callArgs = request.params.arguments ?? {};
+    if (p8 && manifest.p8?.mode !== "off") {
+      let decision;
+      try {
+        decision = p8.authorize(name);
+        p8.audit(decision, name);
+      } catch (e) {
+        return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: P8 fail closed - ${e instanceof Error ? e.message : "audit failure"}` }] };
+      }
+      if (manifest.p8?.mode === "enforce" && !decision.allow) {
+        audit(name, "block", decision.rule, decision.reason);
+        return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${decision.reason} matches rule ${decision.rule}.` }] };
+      }
+    }
     let blockedRule: string | undefined;
     let inHandle = false;
     const detBlock = (rule: string, what: string) => {
@@ -252,8 +279,14 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   };
 
   upstream.setNotificationHandler(ToolListChangedNotificationSchema, () => proxy.sendToolListChanged());
-  upstream.onclose = () => process.exit(1);
-  proxy.onclose = () => void upstream.close().finally(() => process.exit(0));
+  upstream.onclose = () => {
+    p8?.close();
+    process.exit(1);
+  };
+  proxy.onclose = () => {
+    p8?.close();
+    void upstream.close().finally(() => process.exit(0));
+  };
   process.stdin.on("end", () => void proxy.close());
   await proxy.connect(new StdioServerTransport());
 }

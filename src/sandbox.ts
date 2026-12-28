@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureExecutableIntegrity, resolveExecutablePath, type ExecutableIntegrity } from "./integrity.js";
 import type { ServerConfig } from "./manifest.js";
+import { applyOwnerOnlyPermissions } from "./platform.js";
 import { realPathOf } from "./policy.js";
 
 const PINCULLIS_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -200,7 +201,7 @@ export function probePlatformSandbox(options: SandboxProbeOptions = {}): Platfor
       available: false,
       isolationLevel: "none",
       networkIsolation: false,
-      reason: "Windows AppContainer/JobObject process isolation backend is not yet implemented in Pincullis P6",
+      reason: "Windows OS-level process sandbox (AppContainer/Job Objects) is not implemented; sandbox.mode=required fails closed",
     };
   } else {
     result = {
@@ -242,9 +243,14 @@ function escapeSbpl(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
+function normSandboxPath(p: string): string {
+  const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? s.toLowerCase() : s;
+}
+
 function isInsideOrEqual(candidate: string, root: string): boolean {
-  const c = candidate.replace(/\/+$/, "");
-  const r = root.replace(/\/+$/, "");
+  const c = normSandboxPath(candidate);
+  const r = normSandboxPath(root);
   return c === r || c.startsWith(`${r}/`);
 }
 
@@ -619,7 +625,7 @@ export function buildLinuxBwrapArgs(
     const coveredByMount = boundDirs.some((d) => {
       if (!isInsideOrEqual(linkPath, d)) return false;
       const realD = safeRealOrNull(d);
-      return Boolean(realAliasParent && realD && realAliasParent === resolve(realD, relative(d, aliasParent)));
+      return Boolean(realAliasParent && realD && normSandboxPath(realAliasParent) === normSandboxPath(resolve(realD, relative(d, aliasParent))));
     });
     if (coveredByMount) continue;
     bw.push("--symlink", targetPath, linkPath);
@@ -775,7 +781,7 @@ export function wrapWithProcessSandbox(
   }
 
   const sandboxTmp = realpathSync(mkdtempSync(join(tmpdir(), "pincullis-sb-")));
-  if (process.platform !== "win32") chmodSync(sandboxTmp, 0o700);
+  applyOwnerOnlyPermissions(sandboxTmp, 0o700, true);
   const cleanup = () => {
     try { rmSync(sandboxTmp, { recursive: true, force: true }); } catch { /* ignore */ }
   };

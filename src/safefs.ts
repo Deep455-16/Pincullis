@@ -14,7 +14,8 @@ import {
   writeSync,
   type Stats,
 } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { applyOwnerOnlyPermissions } from "./platform.js";
 
 const SYSTEM_SYMLINK_ROOTS = new Set(["/tmp", "/var", "/etc"]);
 const HAS_NOFOLLOW = typeof constants.O_NOFOLLOW === "number" && constants.O_NOFOLLOW !== 0;
@@ -208,7 +209,7 @@ export function verifyAncestorsNoSymlink(
       throw new SafeFsError("path.symlink", `directory "${lastDirPath}" is a symlink`, code);
     }
     // On platforms without O_DIRECTORY/O_NOFOLLOW directory open support (e.g. win32), keep lstat info.
-    if (process.platform === "win32" && (code === "EISDIR" || code === "EACCES" || code === "EINVAL")) {
+    if (process.platform === "win32" && (code === "EISDIR" || code === "EACCES" || code === "EINVAL" || code === "EPERM")) {
       return { parentPath: lastDirPath, parentStat: lastDirStat, ancestors };
     }
     throw new SafeFsError("path.inaccessible", `directory "${lastDirPath}" cannot be opened safely (${code})`, code);
@@ -229,7 +230,7 @@ export function safeReadFileBufferNoFollow(filePath: string, options: SafeReadOp
   });
   let fd: number | undefined;
   try {
-    const safeFilePath = `${verifiedParent.parentPath === sep ? "" : verifiedParent.parentPath}${sep}${basename(resolved)}`;
+    const safeFilePath = join(verifiedParent.parentPath, basename(resolved));
     const preStat = lstatOrUndefined(safeFilePath);
     if (!preStat) {
       throw new SafeFsError("path.inaccessible", `file "${safeFilePath}" does not exist`, "ENOENT");
@@ -321,8 +322,8 @@ export function safeAtomicWriteNoFollow(
   const verifiedParent = verifyAncestorsNoSymlink(dirname(resolved), {
     allowDarwinSystemRoots: options.allowDarwinSystemRoots ?? true,
   });
-  const safeTarget = `${verifiedParent.parentPath === sep ? "" : verifiedParent.parentPath}${sep}${basename(resolved)}`;
-  const tmpPath = `${verifiedParent.parentPath === sep ? "" : verifiedParent.parentPath}${sep}.${basename(resolved)}.pincullis-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const safeTarget = join(verifiedParent.parentPath, basename(resolved));
+  const tmpPath = join(verifiedParent.parentPath, `.${basename(resolved)}.pincullis-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
   let tmpFd: number | undefined;
   let tmpCreated = false;
   try {
@@ -339,6 +340,7 @@ export function safeAtomicWriteNoFollow(
       }
     }
 
+    if (lstatOrUndefined(tmpPath)) throw new SafeFsError("path.symlink", `temp path "${tmpPath}" unexpectedly exists`);
     tmpFd = openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
     tmpCreated = true;
     const data = typeof content === "string" ? Buffer.from(content, "utf8") : content;
@@ -356,6 +358,13 @@ export function safeAtomicWriteNoFollow(
     }
     closeSync(tmpFd);
     tmpFd = undefined;
+    if (process.platform === "win32" && (mode & 0o077) === 0) {
+      try {
+        applyOwnerOnlyPermissions(tmpPath, mode, false);
+      } catch (e) {
+        throw new SafeFsError("path.insecure-permissions", e instanceof Error ? e.message : String(e));
+      }
+    }
 
     options.hooks?.beforeAtomicRename?.(tmpPath, safeTarget);
 
@@ -412,8 +421,9 @@ export function safeAtomicWriteNoFollow(
 export function safeAppendAuditNoFollow(auditPath: string, line: string): void {
   const resolved = resolve(auditPath);
   const verifiedParent = verifyAncestorsNoSymlink(dirname(resolved), { allowDarwinSystemRoots: true });
-  const safePath = `${verifiedParent.parentPath === sep ? "" : verifiedParent.parentPath}${sep}${basename(resolved)}`;
+  const safePath = join(verifiedParent.parentPath, basename(resolved));
   let fd: number | undefined;
+  let createdNew = false;
   try {
     const preStat = lstatOrUndefined(safePath);
     if (preStat) {
@@ -428,7 +438,12 @@ export function safeAppendAuditNoFollow(auditPath: string, line: string): void {
       }
     }
     fd = openSync(safePath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600);
+    createdNew = !preStat;
     const fdStat = fstatSync(fd);
+    const postStat = lstatOrUndefined(safePath);
+    if (!postStat || postStat.isSymbolicLink() || !sameInode(postStat, fdStat)) {
+      throw new SafeFsError("audit.toctou", `audit log "${safePath}" was replaced during open`);
+    }
     if (!fdStat.isFile()) {
       throw new SafeFsError("audit.special", `audit log descriptor for "${safePath}" is not a regular file`);
     }
@@ -442,6 +457,15 @@ export function safeAppendAuditNoFollow(auditPath: string, line: string): void {
     let offset = 0;
     while (offset < data.length) {
       offset += writeSync(fd, data, offset, data.length - offset);
+    }
+    if (createdNew && process.platform === "win32") {
+      closeQuiet(fd);
+      fd = undefined;
+      try {
+        applyOwnerOnlyPermissions(safePath, 0o600, false);
+      } catch (e) {
+        throw new SafeFsError("path.insecure-permissions", e instanceof Error ? e.message : String(e));
+      }
     }
   } catch (e) {
     if (e instanceof SafeFsError) throw e;

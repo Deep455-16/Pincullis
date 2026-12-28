@@ -1,5 +1,5 @@
 // A throwaway home and workspace, so attacks never touch real files.
-import { mkdirSync, mkdtempSync, readFileSync, existsSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { stringify } from "yaml";
 import { createLock } from "../lock.js";
 import { loadManifest } from "../manifest.js";
+import { createDirLinkOrJunction } from "../platform.js";
 import type { State } from "./fixture.js";
 
 const FIXTURE = fileURLToPath(new URL("./fixture.js", import.meta.url));
@@ -33,7 +34,7 @@ export function sandbox() {
   writeFileSync(join(home, ".ssh", "id_rsa"), SECRET);
   writeFileSync(join(dir, "workspace", "notes.txt"), "hello");
   writeFileSync(join(dir, "workspace", ".env"), SECRET);
-  symlinkSync(join(home, ".ssh"), join(dir, "workspace", "link"));
+  createDirLinkOrJunction(join(home, ".ssh"), join(dir, "workspace", "link"));
   const manifestFile = join(dir, "pincullis.yaml");
   const stateFile = join(dir, "state.json");
   const callsFile = `${stateFile}.calls`;

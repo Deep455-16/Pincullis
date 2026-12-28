@@ -19,6 +19,7 @@ export interface ConnectOptions {
   integrity?: ExecutableIntegrity;
   hooks?: { betweenVerifyAndSpawn?: () => void };
   sandboxProbeOptions?: SandboxProbeOptions;
+  reservedEnvNames?: ReadonlySet<string>;
 }
 
 const runtimeStateByClient = new WeakMap<Client, RuntimeSecurityState>();
@@ -75,7 +76,7 @@ class ExactEnvTransport implements Transport {
   }
 
   start(): Promise<void> {
-    const env = buildEffectiveEnv(this.config, this.cwd);
+    const env = buildEffectiveEnv(this.config, this.cwd, this.options.reservedEnvNames);
     const serverName = this.options.serverName ?? "upstream";
 
     // 1. Verify executable integrity & optionally stage standalone native binary.

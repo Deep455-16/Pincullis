@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { ArgRule, ToolPolicy } from "./manifest.js";
 import { collectProtectedInodes, SafeFsError, type SafeFsHooks } from "./safefs.js";
 
@@ -29,7 +29,7 @@ const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]/g;
 
 const SENSITIVE_ENV_KEY_RE = /(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_SECRET|CREDENTIAL|AUTH|BEARER|PAT|COOKIE|SESSION|CANARY|^AWS_|^OPENAI_|^ANTHROPIC_|^GITHUB_|^GITLAB_|^SLACK_|^STRIPE_|^GOOGLE_|^GEMINI_|^AZURE_|^GCP_|^HF_|^NPM_)/i;
-const IGNORED_ENV_KEY_RE = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM.*|LANG|LC_.*|PWD|OLDPWD|TMPDIR|TEMP|TMP|SHLVL|_|COLORTERM|DISPLAY|EDITOR|VISUAL|PAGER|MANPATH|INFOPATH|XDG_.*|NVM_.*|NPM_CONFIG_.*|npm_.*|NODE_.*|VITEST.*|CI|HOSTNAME|HOST|PORT|TZ|__CF_.*|SSH_AUTH_SOCK|LAUNCH_.*|COMMAND_MODE|OSLogRateLimit|MallocNanoZone|HOMEBREW_.*|ANDROID_.*|JAVA_HOME|GOPATH|GOROOT|CARGO_HOME|RUSTUP_HOME|PYENV_.*|VIRTUAL_ENV)$/i;
+const IGNORED_ENV_KEY_RE = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM.*|LANG|LC_.*|PWD|OLDPWD|TMPDIR|TEMP|TMP|SHLVL|_|COLORTERM|DISPLAY|EDITOR|VISUAL|PAGER|MANPATH|INFOPATH|XDG_.*|NVM_.*|NPM_CONFIG_.*|npm_.*|NODE_.*|VITEST.*|CI|HOSTNAME|HOST|PORT|TZ|__CF_.*|SSH_AUTH_SOCK|LAUNCH_.*|COMMAND_MODE|OSLogRateLimit|MallocNanoZone|HOMEBREW_.*|ANDROID_.*|JAVA_HOME|GOPATH|GOROOT|CARGO_HOME|RUSTUP_HOME|PYENV_.*|VIRTUAL_ENV|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|PROGRAMDATA|PROGRAMFILES.*|COMMONPROGRAMFILES.*|PROCESSOR_.*|NUMBER_OF_PROCESSORS|OS|COMPUTERNAME|USERDOMAIN.*|USERNAME|PUBLIC|PSMODULEPATH|SYSTEMDRIVE|ALLUSERSPROFILE|DRIVERDATA|RUNNER_.*|GITHUB_.*)$/i;
 
 /** Deterministic, high-precision structured credential detectors (avoids naive keyword blocking). */
 const STRUCTURED_SECRET_PATTERNS: { id: string; re: RegExp }[] = [
@@ -81,7 +81,7 @@ export function extractWithheldEnvSecrets(env: NodeJS.ProcessEnv, envAllow: stri
       continue;
     }
     if (IGNORED_ENV_KEY_RE.test(key)) continue;
-    if (val.length >= 24 && !/\s/.test(val) && !val.startsWith("/") && shannonEntropy(val) >= 3.8) {
+    if (val.length >= 24 && !/\s/.test(val) && !val.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(val) && !val.startsWith("\\\\") && shannonEntropy(val) >= 3.8) {
       secrets.add(val);
     }
   }
@@ -348,14 +348,30 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Supports **, * and ?. Relative patterns start at base. A trailing /** also matches the folder itself. */
 export function globToRegExp(pattern: string, base: string, flags = ""): RegExp {
-  let glob = pattern.normalize("NFC").replace(/^\.\//, "");
-  if (glob.startsWith("~/")) glob = join(homedir(), glob.slice(2)).normalize("NFC");
-  const normBase = base.normalize("NFC");
-  const prefix = glob.startsWith("/") || glob.startsWith("**") ? "" : `${escape(normBase)}/`;
+  let glob = pattern.replace(/\\/g, "/").normalize("NFC").replace(/^\.\//, "");
+  const homePosix = homedir().replace(/\\/g, "/").replace(/\/+$/, "").normalize("NFC");
+  if (glob === "~") glob = homePosix;
+  else if (glob.startsWith("~/")) glob = `${homePosix}/${glob.slice(2)}`;
+  const normBase = base.replace(/\\/g, "/").replace(/\/+$/, "").normalize("NFC");
+
+  if (process.platform === "win32") {
+    if (glob === "/") return new RegExp("^[A-Za-z]:/?$", flags);
+    if (glob === "/**") return new RegExp("^(?:[A-Za-z]:)?(?:/.*)?$", flags);
+    if (glob.startsWith("/") && !glob.startsWith("//")) {
+      const drive = normBase.match(/^[A-Za-z]:/)?.[0] ?? "";
+      glob = `${drive}${glob}`;
+    }
+  }
+
+  const isAbs = glob.startsWith("/") || /^[A-Za-z]:(?:\/|$)/.test(glob);
+  const prefix = isAbs || glob.startsWith("**") ? "" : `${escape(normBase)}/`;
   const body = glob.split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/).map((part) =>
     part === "**/" ? "(?:.*/)?" : part === "/**" ? "(?:/.*)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : escape(part)).join("");
   return new RegExp(`^${prefix}${body}$`, flags);
 }
+
+const toPosix = (p: string): string => p.replace(/\\/g, "/");
+const WIN_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 const lstatSafe = (p: string) => {
   try { return lstatSync(p); } catch (e) {
@@ -393,7 +409,7 @@ function isProtectedFileName(name: string): boolean {
 function hasProtectedEntry(dir: string, exactFilesLower: Set<string>, depth = 0, budget = { left: 200 }): boolean {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return true; }
-  const normDir = dir.split(sep).join("/").replace(/\/+$/, "");
+  const normDir = toPosix(dir).replace(/\/+$/, "");
   for (const entry of entries) {
     budget.left--;
     const lower = entry.name.toLowerCase();
@@ -419,7 +435,20 @@ function checkPath(
   if (DISALLOWED_CONTROL_RE.test(value) || BIDI_CONTROL_RE.test(value) || LONE_SURROGATE_RE.test(value)) {
     return blocked("path.traversal", "none; path contains forbidden control or BiDi characters");
   }
-  const lexical = resolve(base, value === "~" || value.startsWith("~/") ? homedir() + value.slice(1) : value);
+  if (process.platform === "win32") {
+    if (/^(?:\\\\|\/\/)[.?][\\/]/.test(value)) return blocked("path.special", "none; Win32 device namespace paths are not allowed");
+    if (/^[A-Za-z]:(?![\\/])/.test(value)) return blocked("path.traversal", "none; drive-relative paths are not allowed");
+    if (value.replace(/^[A-Za-z]:[\\/]/, "").includes(":")) return blocked("path.special", "none; NTFS alternate data streams are not allowed");
+    const segs = value.split(/[\\/]/);
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (!seg || (i === 0 && /^[A-Za-z]:$/.test(seg))) continue;
+      if (seg !== "." && /[. ]$/.test(seg)) return blocked("path.traversal", "none; trailing dots or spaces in path segments are not allowed");
+      if (WIN_RESERVED_DEVICE_RE.test(seg)) return blocked("path.special", "none; Windows reserved device names are not allowed");
+    }
+  }
+  const tildeHome = value === "~" || value.startsWith("~/") || (process.platform === "win32" && value.startsWith("~\\"));
+  const lexical = resolve(base, tildeHome ? homedir() + value.slice(1) : value);
   let real: string;
   let realBase: string;
   try {
@@ -437,9 +466,9 @@ function checkPath(
     return blocked("path.unresolvable", "none; the path cannot be resolved safely");
   }
 
-  const forms = [...new Set([lexical, real].map((p) => p.split(sep).join("/")).flatMap((p) => [p, p.normalize("NFC")]))];
-  const lexicalBase = resolve(base).split(sep).join("/");
-  const normRealBase = realBase.split(sep).join("/");
+  const forms = [...new Set([lexical, real].map((p) => toPosix(p)).flatMap((p) => [p, p.normalize("NFC")]))];
+  const lexicalBase = toPosix(resolve(base));
+  const normRealBase = toPosix(realBase);
   const protectedAncestors = [lexicalBase, normRealBase];
   const exactFilesLower = new Set<string>();
   const protectedFileCandidates: string[] = [];
@@ -452,15 +481,15 @@ function checkPath(
   }
   for (const p of protectedPaths) {
     const lp = resolve(base, p);
-    const lpNorm = lp.split(sep).join("/");
+    const lpNorm = toPosix(lp);
     exactFilesLower.add(lpNorm.toLowerCase());
     protectedFileCandidates.push(lp);
-    protectedAncestors.push(dirname(lp).split(sep).join("/"));
+    protectedAncestors.push(toPosix(dirname(lp)));
     try {
       const rp = realPathOf(lp);
-      exactFilesLower.add(rp.split(sep).join("/").toLowerCase());
+      exactFilesLower.add(toPosix(rp).toLowerCase());
       protectedFileCandidates.push(rp);
-      protectedAncestors.push(dirname(rp).split(sep).join("/"));
+      protectedAncestors.push(toPosix(dirname(rp)));
     } catch { /* keep lexical protected entry */ }
   }
   const protectedBlock = () => blocked("path.protected", "none; Pincullis control files, logs and backups cannot be accessed by tools");
@@ -490,10 +519,11 @@ function checkPath(
   }
 
   for (const [i, glob] of policy.deny.paths.entries())
-    if (forms.some((p) => globToRegExp(glob, base, "i").test(p)))
+    if (forms.some((p) => globToRegExp(glob, base, "i").test(p) || globToRegExp(glob, realBase, "i").test(p)))
       return blocked(`deny.paths[${i}]`, `remove "${glob}" from ${rule}.deny.paths`);
-  const realNorm = real.split(sep).join("/").normalize("NFC");
-  if (!policy.allow.paths.some((g) => globToRegExp(g, base).test(realNorm)))
+  const realNorm = toPosix(real).normalize("NFC");
+  const allowFlags = process.platform === "win32" ? "i" : "";
+  if (!policy.allow.paths.some((g) => globToRegExp(g, base, allowFlags).test(realNorm) || globToRegExp(g, realBase, allowFlags).test(realNorm)))
     return blocked("allow.paths", `add "${realNorm}" to ${rule}.allow.paths`);
   return { path: real };
 }
