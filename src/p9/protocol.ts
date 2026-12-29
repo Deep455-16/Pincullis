@@ -563,7 +563,8 @@ export class P9TransportClient {
     if (this.parsedUrl.protocol === "https:") {
       const mat = options.tls ? loadTlsMaterial(options.tls, false) : { rejectUnauthorized: true as const };
       this.agent = new https.Agent({
-        keepAlive: true,
+        // Avoid stale idle keep-alive socket resets (ECONNRESET) across slow NTFS/icacls pauses and restarts.
+        keepAlive: false,
         maxSockets: 16,
         ca: mat.ca,
         cert: mat.cert,
@@ -575,7 +576,7 @@ export class P9TransportClient {
       if (options.tls) {
         loadTlsMaterial(options.tls, false);
       }
-      this.agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+      this.agent = new http.Agent({ keepAlive: false, maxSockets: 16 });
     }
   }
 
@@ -623,6 +624,7 @@ export class P9TransportClient {
           headers: {
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(body, "utf8"),
+            Connection: "close",
           },
         },
         (res) => {
