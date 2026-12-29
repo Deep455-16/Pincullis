@@ -21,6 +21,7 @@ import {
   validatePolicyYaml,
   type GeneratedPolicyResult,
 } from "./policy-editor.js";
+import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
 import { defaultTransportRegistry, TransportRegistry } from "./transports.js";
 import {
   activateProtectionInputSchema,
@@ -116,6 +117,7 @@ export class PincullisDesktopBackend {
   private readonly stateStore: DesktopStateStore;
   private readonly policyHistory: PolicyHistoryStore;
   private readonly gateway: GatewaySupervisor;
+  private readonly registry: CentralMcpRegistry;
   private readonly adapters = new AgentAdapterRegistry();
   private readonly transports: TransportRegistry = defaultTransportRegistry;
   private state: DesktopState;
@@ -132,6 +134,7 @@ export class PincullisDesktopBackend {
     this.stateStore = new DesktopStateStore(this.stateDir);
     this.policyHistory = new PolicyHistoryStore(this.stateDir);
     this.gateway = new GatewaySupervisor({ stateDir: this.stateDir });
+    this.registry = new CentralMcpRegistry({ stateDir: this.stateDir, cliPath: this.cliPath, cwd: this.cwd });
     this.state = this.stateStore.load();
 
     for (const custom of this.state.customAgents) {
@@ -795,6 +798,99 @@ export class PincullisDesktopBackend {
     });
   }
 
+  getRegistry(): RegistrySnapshot {
+    this.registry.detectExternalChanges();
+    return this.registry.getSnapshot();
+  }
+
+  assignServerToAgent(rawInput: unknown): RegistryIntegration {
+    const schema = z.strictObject({
+      serverId: z.string().min(1),
+      agentId: z.string().min(1),
+      configPath: z.string().min(1),
+      rootKey: z.string().min(1).optional(),
+      manifestPath: z.string().min(1).optional(),
+    });
+    const input = parseOrThrow(schema, rawInput, "registry.assign.invalid");
+    const srv = this.lastServers.find((s) => s.id === input.serverId);
+    if (srv && !this.registry.listServers().some((rs) => rs.id === srv.id)) {
+      this.registry.upsertServer({
+        id: srv.id,
+        name: srv.name,
+        category: srv.category,
+        transport: srv.transport,
+        command: srv.upstreamCommand ?? srv.command,
+        args: srv.upstreamArgs ?? srv.args,
+        endpoint: srv.endpoint,
+        cwd: srv.cwd,
+        envKeys: srv.envKeys,
+        tools: srv.tools,
+        manifestPath: input.manifestPath ?? srv.manifestPath,
+      });
+    }
+    return this.registry.assignServerToAgent(input);
+  }
+
+  unassignServerFromAgent(rawInput: unknown): SyncActionResult {
+    const schema = z.strictObject({
+      integrationId: z.string().min(1),
+      confirm: z.boolean().default(false),
+      dryRun: z.boolean().default(false),
+    });
+    const input = parseOrThrow(schema, rawInput, "registry.unassign.invalid");
+    return this.registry.unassignServerFromAgent(input);
+  }
+
+  previewSync(rawInput: unknown): SyncPreviewResult {
+    const schema = z.strictObject({ integrationId: z.string().min(1) });
+    const input = parseOrThrow(schema, rawInput, "registry.preview.invalid");
+    return this.registry.previewSync(input.integrationId);
+  }
+
+  async syncIntegration(rawInput: unknown): Promise<SyncActionResult> {
+    const schema = z.strictObject({
+      integrationId: z.string().min(1),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+      allowOverwriteConflict: z.boolean().optional(),
+      protectStdio: z.boolean().optional(),
+      lock: z.boolean().optional(),
+    });
+    const input = parseOrThrow(schema, rawInput, "registry.sync.invalid");
+    const res = await this.registry.syncIntegration(input);
+    await this.discoverAgents();
+    return res;
+  }
+
+  async syncAllIntegrations(rawInput: unknown): Promise<Array<{ integrationId: string; ok: boolean; error?: string; result?: SyncActionResult }>> {
+    const schema = z.strictObject({
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "registry.sync-all.invalid");
+    const res = await this.registry.syncAllIntegrations(input);
+    await this.discoverAgents();
+    return res;
+  }
+
+  detectExternalChanges(): RegistryIntegration[] {
+    return this.registry.detectExternalChanges();
+  }
+
+  async resolveSyncConflict(rawInput: unknown): Promise<SyncActionResult> {
+    const schema = z.strictObject({
+      integrationId: z.string().min(1),
+      resolution: z.enum(["keep-external", "overwrite-with-pincullis", "restore-backup"]),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "registry.resolve.invalid");
+    const res = await this.registry.resolveSyncConflict({
+      integrationId: input.integrationId,
+      resolution: input.resolution as ConflictResolution,
+      confirm: input.confirm,
+    });
+    await this.discoverAgents();
+    return res;
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -903,6 +999,22 @@ export class PincullisDesktopBackend {
         return this.getSettings();
       case "updateSettings":
         return this.updateSettings(params);
+      case "getRegistry":
+        return this.getRegistry();
+      case "assignServerToAgent":
+        return this.assignServerToAgent(params);
+      case "unassignServerFromAgent":
+        return this.unassignServerFromAgent(params);
+      case "previewSync":
+        return this.previewSync(params);
+      case "syncIntegration":
+        return this.syncIntegration(params);
+      case "syncAllIntegrations":
+        return this.syncAllIntegrations(params);
+      case "detectExternalChanges":
+        return this.detectExternalChanges();
+      case "resolveSyncConflict":
+        return this.resolveSyncConflict(params);
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }

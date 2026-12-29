@@ -31,6 +31,21 @@ const ALLOWED_METHODS = new Set([
   "stopGatewayMonitor",
   "getSettings",
   "updateSettings",
+  "getRegistry",
+  "assignServerToAgent",
+  "unassignServerFromAgent",
+  "previewSync",
+  "syncIntegration",
+  "syncAllIntegrations",
+  "detectExternalChanges",
+  "resolveSyncConflict",
+  "listApprovals",
+  "decideApproval",
+  "assessBypassPosture",
+  "isolateServerCredentials",
+  "getSiemStatus",
+  "configureSiem",
+  "flushSiem",
 ]);
 
 contextBridge.exposeInMainWorld("pincullisApi", {

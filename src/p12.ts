@@ -9,3 +9,4 @@ export * from "./p12/monitoring.js";
 export * from "./p12/updates.js";
 export * from "./p12/backend.js";
 export * from "./p12/server.js";
+export * from "./p12/registry.js";

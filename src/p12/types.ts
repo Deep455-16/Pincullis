@@ -701,6 +701,21 @@ export const ALLOWED_DESKTOP_METHODS = [
   "stopGatewayMonitor",
   "getSettings",
   "updateSettings",
+  "getRegistry",
+  "assignServerToAgent",
+  "unassignServerFromAgent",
+  "previewSync",
+  "syncIntegration",
+  "syncAllIntegrations",
+  "detectExternalChanges",
+  "resolveSyncConflict",
+  "listApprovals",
+  "decideApproval",
+  "assessBypassPosture",
+  "isolateServerCredentials",
+  "getSiemStatus",
+  "configureSiem",
+  "flushSiem",
 ] as const;
 
 export type DesktopRpcMethod = (typeof ALLOWED_DESKTOP_METHODS)[number];
