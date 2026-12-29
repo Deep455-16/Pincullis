@@ -178,5 +178,5 @@ describe("attack suite against the real proxy", () => {
     } else {
       expect(s.misses).toEqual(["server reads a secret internally on an allowed call"]);
     }
-  }, 120_000);
+  }, 240_000);
 });

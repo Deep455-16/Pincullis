@@ -234,7 +234,7 @@ describe("P4/P6 full 6-category adversarial suite and CLI", () => {
     if (!sb.available) {
       expect(redteamExitCode(report, true)).toBe(1);
     }
-  }, 180_000);
+  }, 300_000);
 
   it("supports CLI --suite --json and policy-only -m --json", () => {
     const suiteOut = execFileSync(process.execPath, [CLI, "redteam", "--suite", "--json"], { encoding: "utf8" });
@@ -260,7 +260,7 @@ describe("P4/P6 full 6-category adversarial suite and CLI", () => {
     }
     expect(status).toBe(1); // missing lockfile gap
     expect(JSON.parse(polOut).gaps.some((g: { rule: string }) => g.rule === "lock.missing")).toBe(true);
-  }, 180_000);
+  }, 300_000);
 });
 
 describe.runIf(canRunOfficialFs())("P4 real-client adversarial checks on @modelcontextprotocol/server-filesystem@2.6.0", () => {

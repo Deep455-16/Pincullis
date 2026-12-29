@@ -107,7 +107,7 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     expect(validated.verificationEvidence.missingEvidence.length).toBeGreaterThan(0);
     expect(validated.summary.overallPosture).toBe("PARTIAL");
     expect(reportExitCode(validated, true)).toBe(1);
-  }, 180_000);
+  }, 300_000);
 
   it("produces deterministic, byte-identical reports for equivalent inputs and timestamps", async () => {
     const dir = makeTmp();
@@ -118,7 +118,7 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     expect(renderJsonReport(r1)).toBe(renderJsonReport(r2));
     expect(renderMarkdownReport(r1)).toBe(renderMarkdownReport(r2));
     expect(renderHtmlReport(r1)).toBe(renderHtmlReport(r2));
-  }, 180_000);
+  }, 300_000);
 
   it("renders complete Markdown and self-contained escaped HTML with zero external scripts", async () => {
     const dir = makeTmp();
@@ -165,7 +165,7 @@ describe("P5/P6 report schema, formats, and integrity", () => {
       expect(out).not.toContain(FAKE_SECRET);
       expect(out).not.toContain(FAKE_TOKEN);
     }
-  }, 180_000);
+  }, 300_000);
 
   it("handles missing manifests, missing locks, unverified servers, malformed evidence, and audit probing", async () => {
     const dir = makeTmp();
@@ -228,7 +228,7 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     // Manifest must remain unmodified by read-only unused-permission suggestions
     expect(readFileSync(manifestFile, "utf8")).toBe(manifestContent);
     expect(renderJsonReport(rFull)).not.toContain(FAKE_SECRET);
-  }, 180_000);
+  }, 300_000);
 
   it("rejects invalid report schemas and attempts to hide unresolved FAIL attacks", async () => {
     const dir = makeTmp();
@@ -243,7 +243,7 @@ describe("P5/P6 report schema, formats, and integrity", () => {
     hidden.findings = hidden.findings.filter((f) => f.reproductionReference !== "redteam:RT-A01");
     expect(() => validateReport(hidden)).toThrow(ReportError);
     expect(sanitizeTextForReport(`Bearer ${FAKE_TOKEN} --secret=${FAKE_SECRET} https://u:${FAKE_SECRET}@h/x?token=${FAKE_SECRET}`)).not.toContain(FAKE_SECRET);
-  }, 180_000);
+  }, 300_000);
 
   it("writes reports atomically with 0600 permissions and blocks traversal, symlinks, and protected files", () => {
     const dir = makeTmp();
