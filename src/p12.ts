@@ -14,3 +14,5 @@ export * from "./p12/remote-gateway.js";
 export * from "./p12/approvals.js";
 export * from "./p12/semantic.js";
 export * from "./p12/bypass-mitigation.js";
+export * from "./p12/siem.js";
+export * from "./p12/distributed.js";

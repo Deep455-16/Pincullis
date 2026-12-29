@@ -21,6 +21,7 @@ import {
   validatePolicyYaml,
   type GeneratedPolicyResult,
 } from "./policy-editor.js";
+import { SiemExporter, type SiemStatusSnapshot } from "./siem.js";
 import { assessBypassPosture, isolateCredentialsFromConfig, SecretVaultStore, type BypassPostureReport } from "./bypass-mitigation.js";
 import { ApprovalBroker, type ApprovalRecord, type ApprovalRequestInput, type ApprovalDecisionOutcome } from "./approvals.js";
 import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
@@ -122,6 +123,7 @@ export class PincullisDesktopBackend {
   private readonly registry: CentralMcpRegistry;
   readonly approvals: ApprovalBroker;
   private readonly secretVault: SecretVaultStore;
+  private readonly siem = new SiemExporter();
   private readonly adapters = new AgentAdapterRegistry();
   private readonly transports: TransportRegistry = defaultTransportRegistry;
   private state: DesktopState;
@@ -933,6 +935,20 @@ export class PincullisDesktopBackend {
     return isolateCredentialsFromConfig(input.configPath, input.serverName, this.secretVault);
   }
 
+  getSiemStatus(): SiemStatusSnapshot {
+    return this.siem.getStatus();
+  }
+
+  configureSiem(rawInput: unknown): SiemStatusSnapshot {
+    return this.siem.configure(rawInput);
+  }
+
+  async flushSiem(): Promise<SiemStatusSnapshot> {
+    const events = this.getSecurityEvents({ limit: 200, offset: 0 }).events;
+    for (const ev of events) this.siem.enqueue(ev);
+    return this.siem.flush();
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -1065,6 +1081,12 @@ export class PincullisDesktopBackend {
         return this.assessBypassPosture();
       case "isolateServerCredentials":
         return this.isolateServerCredentials(params);
+      case "getSiemStatus":
+        return this.getSiemStatus();
+      case "configureSiem":
+        return this.configureSiem(params);
+      case "flushSiem":
+        return this.flushSiem();
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }
