@@ -16,6 +16,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { P8Authorizer, p8ReservedEnvNames } from "./p8.js";
 import { P9GatewayRuntime, p9ReservedEnvNames } from "./p9.js";
+import { P10OperationsRuntime, p10ReservedEnvNames } from "./p10.js";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
 const relock = (p: Problem): Block => ({
@@ -33,15 +34,31 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   const audit = (tool: string, decision: "allow" | "block" | "observe", rule: string, reason: string) =>
     safeAppendAuditNoFollow(auditFile, JSON.stringify({ timestamp: new Date().toISOString(), server: serverName, tool, decision, rule, reason }) + "\n");
   const p9Active = Boolean(manifest.p9 && manifest.p9.mode !== "off");
+  const p10Active = Boolean(manifest.p10 && manifest.p10.mode !== "off");
   const p8AuditFile = p9Active && manifest.p9
     ? join(manifest.dir, `pincullis.p8.${manifest.p9.gateway_id}.audit.jsonl`)
     : join(manifest.dir, "pincullis.p8.audit.jsonl");
   const reservedEnvNames = new Set<string>([
     ...(manifest.p8 ? p8ReservedEnvNames(manifest.p8) : ["PINCULLIS_IDENTITY", "PINCULLIS_AUTH_TOKEN", "PINCULLIS_P8_AUDIT_KEY"]),
     ...p9ReservedEnvNames(manifest.p9),
+    ...p10ReservedEnvNames(manifest.p10),
   ]);
   const p8 = manifest.p8 ? new P8Authorizer(manifest.p8, p8AuditFile) : undefined;
   const p9 = p9Active && manifest.p9 ? new P9GatewayRuntime(manifest.p9, manifest.dir) : undefined;
+  const p10 = p10Active && manifest.p10
+    ? new P10OperationsRuntime(manifest.p10, manifest.dir, manifest.p9?.gateway_id ?? serverName)
+    : undefined;
+  const emitP10 = (
+    category: "policy" | "auth" | "revocation" | "replay" | "suspicious" | "coordinator" | "audit" | "incident" | "lifecycle",
+    severity: "info" | "low" | "medium" | "high" | "critical",
+    outcome: "allow" | "deny" | "error",
+    rule: string,
+    summary: string,
+    actorId?: string,
+  ) => {
+    if (!p10) return;
+    p10.recordEvent({ source: "gateway", category, severity, outcome, rule, summary, actorId });
+  };
   const refuse = (problems: Problem[]) => {
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);
     throw new Error("Pincullis refused to start:\n" + problems.map((p) => `${message(p.tool, relock(p))}\n${p.message}`).join("\n"));
@@ -53,8 +70,9 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     shuttingDown = true;
     p8?.close();
     const p9Closer = p9 ? p9.close().catch(() => {}) : Promise.resolve();
+    const p10Closer = p10 ? p10.close().catch(() => {}) : Promise.resolve();
     const upstreamCloser = upstream ? upstream.close().catch(() => {}) : Promise.resolve();
-    void Promise.all([p9Closer, upstreamCloser]).finally(() => process.exit(code));
+    void Promise.all([p9Closer, p10Closer, upstreamCloser]).finally(() => process.exit(code));
   };
 
   try {
@@ -63,6 +81,9 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     }
     try { await p9?.start(); } catch (e) {
       refuse([{ rule: "p9.startup-failed", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
+    }
+    try { await p10?.start(); } catch (e) {
+      refuse([{ rule: "p10.startup-failed", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
     }
 
     const launch = launchProblem(lock, serverName, config, manifest.dir);
@@ -177,6 +198,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
             return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: P8 fail closed - ${e instanceof Error ? e.message : "audit failure"}` }] };
           }
           audit(name, "block", p8Decision.rule, p8Decision.reason);
+          emitP10(p8Decision.rule.includes("replay") ? "replay" : "auth", "high", "deny", p8Decision.rule, p8Decision.reason, p8Decision.identity);
           return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p8Decision.reason} matches rule ${p8Decision.rule}.` }] };
         }
         const p9Decision = await p9.evaluateCall({
@@ -190,6 +212,14 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
         });
         if (manifest.p9?.mode === "enforce" && !p9Decision.allow) {
           audit(name, "block", p9Decision.rule, p9Decision.reason);
+          emitP10(
+            p9Decision.rule.includes("replay") ? "replay" : p9Decision.rule.includes("partition") || p9Decision.rule.includes("unavailable") ? "coordinator" : "policy",
+            p9Decision.rule.includes("rollback") || p9Decision.rule.includes("corrupt") ? "critical" : "high",
+            "deny",
+            p9Decision.rule,
+            p9Decision.reason,
+            p8Decision.identity,
+          );
           return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p9Decision.reason} matches rule ${p9Decision.rule}.` }] };
         }
         if (p8Decision.replayKey) p8.markReplayConsumed(p8Decision.replayKey);
@@ -206,12 +236,20 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
         }
         if (manifest.p8?.mode === "enforce" && !decision.allow) {
           audit(name, "block", decision.rule, decision.reason);
+          emitP10(decision.rule.includes("replay") ? "replay" : "auth", "high", "deny", decision.rule, decision.reason, decision.identity);
           return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${decision.reason} matches rule ${decision.rule}.` }] };
         }
       } else if (p9) {
         const p9Decision = await p9.evaluateCall({ server: serverName, tool: name, args: callArgs });
         if (manifest.p9?.mode === "enforce" && !p9Decision.allow) {
           audit(name, "block", p9Decision.rule, p9Decision.reason);
+          emitP10(
+            p9Decision.rule.includes("replay") ? "replay" : p9Decision.rule.includes("partition") || p9Decision.rule.includes("unavailable") ? "coordinator" : "policy",
+            "high",
+            "deny",
+            p9Decision.rule,
+            p9Decision.reason,
+          );
           return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p9Decision.reason} matches rule ${p9Decision.rule}.` }] };
         }
       }
@@ -353,6 +391,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   } catch (e) {
     p8?.close();
     await p9?.close().catch(() => {});
+    await p10?.close().catch(() => {});
     if (upstream) await upstream.close().catch(() => {});
     throw e;
   }

@@ -25,6 +25,13 @@ import {
 } from "./report.js";
 import { formatScanReport, scan, scanExitCode } from "./scan.js";
 import { derivePublicKeyPem, generateGatewayKeyPair, P9CoordinatorServer } from "./p9.js";
+import {
+  P10AlertEngine,
+  computeSecurityHealth,
+  verifyAllSecurityAudits,
+  type P10Severity,
+} from "./p10.js";
+import { isAbsolute, join, resolve } from "node:path";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
 const command = (name: string, description: string) =>
@@ -377,6 +384,101 @@ p9Cmd
         }
       : { enabled: false, mode: "off" };
     console.log(opts.json ? JSON.stringify(info, null, 2) : JSON.stringify(info));
+  });
+
+const opsCmd = program.command("ops").description("security operations, observability, and audit utilities (P10)");
+opsCmd
+  .command("status")
+  .description("inspect P8/P9/P10 security configuration status without exposing secrets")
+  .option("-m, --manifest <file>", "manifest file", "pincullis.yaml")
+  .option("--json", "output JSON")
+  .action((opts: { manifest: string; json?: boolean }) => {
+    const m = loadManifest(opts.manifest);
+    const info = {
+      servers: Object.keys(m.servers),
+      p8: { enabled: Boolean(m.p8 && m.p8.mode !== "off"), mode: m.p8?.mode ?? "off" },
+      p9: {
+        enabled: Boolean(m.p9 && m.p9.mode !== "off"),
+        mode: m.p9?.mode ?? "off",
+        gatewayId: m.p9?.gateway_id ?? null,
+        replayBackend: m.p9?.replay?.backend ?? null,
+      },
+      p10: {
+        enabled: Boolean(m.p10 && m.p10.mode !== "off"),
+        mode: m.p10?.mode ?? "off",
+        healthEndpointEnabled: Boolean(m.p10?.health?.enabled),
+        healthHost: m.p10?.health?.host ?? null,
+        stateDir: m.p10?.state_dir ?? null,
+      },
+    };
+    console.log(opts.json ? JSON.stringify(info, null, 2) : JSON.stringify(info));
+  });
+opsCmd
+  .command("health")
+  .description("run secret-free local security health diagnostics for a manifest")
+  .option("-m, --manifest <file>", "manifest file", "pincullis.yaml")
+  .option("--json", "output JSON")
+  .action((opts: { manifest: string; json?: boolean }) => {
+    const m = loadManifest(opts.manifest);
+    const p10StateDir = m.p10
+      ? isAbsolute(m.p10.state_dir)
+        ? m.p10.state_dir
+        : resolve(m.dir, m.p10.state_dir)
+      : undefined;
+    const p10AuditKey = m.p10 ? process.env[m.p10.audit_key_env] : undefined;
+    const p10AuditFile = p10StateDir ? join(p10StateDir, "pincullis.p10.audit.jsonl") : undefined;
+    const auditRes = p10AuditFile && p10AuditKey
+      ? verifyAllSecurityAudits({ p10File: p10AuditFile, p10AuditKey })
+      : undefined;
+    const snap = computeSecurityHealth({
+      gatewayId: m.p9?.gateway_id ?? "local",
+      mode: m.p10?.mode ?? "off",
+      startedAt: Date.now(),
+      coordinator: m.p9?.coordinator ? { status: "degraded", reason: "static check only; not probed live" } : { status: "disabled", reason: "not configured" },
+      policy: m.p9?.policy.require_signed ? { status: "degraded", reason: "requires live coordinator sync" } : { status: "healthy" },
+      replay: m.p9?.replay ? { status: "degraded", reason: "static check only; not probed live" } : { status: "disabled", reason: "not configured" },
+      audit: auditRes
+        ? auditRes.ok
+          ? { status: "healthy" }
+          : { status: "unhealthy", reason: auditRes.checks[0]?.problem ?? "audit verification failed" }
+        : { status: "disabled", reason: "no P10 audit key provided" },
+    });
+    console.log(opts.json ? JSON.stringify(snap, null, 2) : JSON.stringify(snap));
+    process.exitCode = snap.status === "unhealthy" ? 1 : 0;
+  });
+opsCmd
+  .command("audit-verify")
+  .description("verify integrity across P7, P8, P9 membership, and P10 security audit logs")
+  .option("--p7 <file>", "P7 pincullis.detections.jsonl file")
+  .option("--p8 <file>", "P8 audit jsonl file (uses PINCULLIS_P8_AUDIT_KEY)")
+  .option("--p9-membership <file>", "P9 membership audit jsonl file (uses PINCULLIS_P9_AUDIT_KEY)")
+  .option("--p10 <file>", "P10 security audit jsonl file (uses PINCULLIS_P10_AUDIT_KEY)")
+  .option("--json", "output JSON")
+  .action((opts: { p7?: string; p8?: string; p9Membership?: string; p10?: string; json?: boolean }) => {
+    const res = verifyAllSecurityAudits({
+      p7File: opts.p7,
+      p8File: opts.p8,
+      p8Key: process.env.PINCULLIS_P8_AUDIT_KEY,
+      p9MembershipFile: opts.p9Membership,
+      p9AuditKey: process.env.PINCULLIS_P9_AUDIT_KEY,
+      p10File: opts.p10,
+      p10AuditKey: process.env.PINCULLIS_P10_AUDIT_KEY,
+    });
+    console.log(opts.json ? JSON.stringify(res, null, 2) : JSON.stringify(res));
+    process.exitCode = res.ok ? 0 : 1;
+  });
+opsCmd
+  .command("incidents")
+  .description("inspect integrity-verified P10 security alerts and incidents")
+  .requiredOption("--state-dir <dir>", "P10 state directory")
+  .option("--severity <level>", "minimum severity (info|low|medium|high|critical)")
+  .option("--json", "output JSON")
+  .action((opts: { stateDir: string; severity?: string; json?: boolean }) => {
+    const key = process.env.PINCULLIS_P10_AUDIT_KEY;
+    if (!key) throw new Error("PINCULLIS_P10_AUDIT_KEY is required to verify and read alerts.state.json");
+    const engine = new P10AlertEngine({ persistence: { stateDir: opts.stateDir, hmacKey: key } });
+    const alerts = engine.listAlerts({ minSeverity: opts.severity as P10Severity | undefined });
+    console.log(opts.json ? JSON.stringify({ alerts }, null, 2) : JSON.stringify({ alerts }));
   });
 
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));

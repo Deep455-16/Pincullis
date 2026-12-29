@@ -6,6 +6,7 @@ import { detectionConfigSchema } from "./detect.js";
 import { safeReadFileNoFollow } from "./safefs.js";
 import { p8ConfigSchema, p8ReservedEnvNames } from "./p8.js";
 import { p9ConfigSchema, p9ReservedEnvNames } from "./p9.js";
+import { p10ConfigSchema, p10ReservedEnvNames } from "./p10.js";
 
 const scope = z.strictObject({ paths: z.array(z.string()).default([]), hosts: z.array(z.string()).default([]) });
 
@@ -49,6 +50,7 @@ const schema = z.strictObject({
   detection: detectionConfigSchema.optional(),
   p8: p8ConfigSchema.optional(),
   p9: p9ConfigSchema.optional(),
+  p10: p10ConfigSchema.optional(),
 });
 
 export type ArgRule = z.infer<typeof argRuleSchema>;
@@ -73,6 +75,13 @@ export function loadManifest(file: string): Manifest {
     for (const [serverName, serverConfig] of Object.entries(manifest.servers)) {
       const conflict = serverConfig.env_allow.find((name) => reservedP9.has(name));
       if (conflict) throw new Error(`server ${serverName} env_allow conflicts with reserved P9 environment variable ${conflict}`);
+    }
+  }
+  if (manifest.p10) {
+    const reservedP10 = p10ReservedEnvNames(manifest.p10);
+    for (const [serverName, serverConfig] of Object.entries(manifest.servers)) {
+      const conflict = serverConfig.env_allow.find((name) => reservedP10.has(name));
+      if (conflict) throw new Error(`server ${serverName} env_allow conflicts with reserved P10 environment variable ${conflict}`);
     }
   }
   // Relative paths and server launches resolve against the manifest's folder.
