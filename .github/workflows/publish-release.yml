@@ -1,0 +1,106 @@
+name: publish-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update"
+        required: true
+        default: "v0.1.0"
+      mac_run_id:
+        description: "GitHub Actions run ID containing pincullis-desktop-macos-latest"
+        required: true
+        default: "52491848082"
+      win_run_id:
+        description: "GitHub Actions run ID containing pincullis-desktop-windows-latest"
+        required: true
+        default: "52493245260"
+      linux_run_id:
+        description: "GitHub Actions run ID containing pincullis-desktop-ubuntu-latest"
+        required: true
+        default: "52493245260"
+      prerelease:
+        description: "Publish as a pre-release"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.tag }} Release Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      MAC_RUN_ID: ${{ inputs.mac_run_id }}
+      WIN_RUN_ID: ${{ inputs.win_run_id }}
+      LINUX_RUN_ID: ${{ inputs.linux_run_id }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - name: Download verified multi-OS installer artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p raw/mac raw/win raw/linux out
+          gh run download "$MAC_RUN_ID" --repo "$GITHUB_REPOSITORY" -n pincullis-desktop-macos-latest -D raw/mac
+          gh run download "$WIN_RUN_ID" --repo "$GITHUB_REPOSITORY" -n pincullis-desktop-windows-latest -D raw/win
+          gh run download "$LINUX_RUN_ID" --repo "$GITHUB_REPOSITORY" -n pincullis-desktop-ubuntu-latest -D raw/linux
+          ls -lh raw/mac raw/win raw/linux
+
+      - name: Normalize release asset filenames and compute SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cp "raw/mac/Pincullis Desktop-0.1.0-arm64.dmg" "out/Pincullis-Desktop-0.1.0-arm64.dmg"
+          cp "raw/mac/Pincullis Desktop-0.1.0-arm64-mac.zip" "out/Pincullis-Desktop-0.1.0-arm64-mac.zip"
+          cp "raw/mac/Pincullis Desktop-0.1.0.dmg" "out/Pincullis-Desktop-0.1.0-x64.dmg"
+          cp "raw/mac/Pincullis Desktop-0.1.0-mac.zip" "out/Pincullis-Desktop-0.1.0-x64-mac.zip"
+          cp "raw/win/Pincullis Desktop Setup 0.1.0.exe" "out/Pincullis-Desktop-Setup-0.1.0-x64.exe"
+          cp "raw/win/Pincullis Desktop 0.1.0.exe" "out/Pincullis-Desktop-0.1.0-x64-portable.exe"
+          cp "raw/linux/pincullis-desktop_0.1.0_amd64.deb" "out/pincullis-desktop_0.1.0_amd64.deb"
+          cp "raw/linux/Pincullis Desktop-0.1.0.AppImage" "out/Pincullis-Desktop-0.1.0-x86_64.AppImage"
+          (cd out && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          ls -lh out
+          cat out/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## Pincullis Desktop v0.1.0 (Pre-Release)
+
+          Zero-terminal desktop installers for **macOS**, **Windows**, and **Linux** — no manual Node.js, npm, Electron, Git, Python, or terminal setup required.
+
+          ### Downloads
+          - **macOS (Apple Silicon `arm64`)**: `Pincullis-Desktop-0.1.0-arm64.dmg` (build + mount/install/smoke/uninstall tested) / `Pincullis-Desktop-0.1.0-arm64-mac.zip`
+          - **macOS (Intel `x64`)**: `Pincullis-Desktop-0.1.0-x64.dmg` / `Pincullis-Desktop-0.1.0-x64-mac.zip` (built & SHA-256 verified)
+          - **Windows (`x64`)**: `Pincullis-Desktop-Setup-0.1.0-x64.exe` (NSIS installer; build + silent install/shortcut/smoke/uninstall tested) / `Pincullis-Desktop-0.1.0-x64-portable.exe` (portable; smoke tested)
+          - **Linux (`x64`)**: `pincullis-desktop_0.1.0_amd64.deb` (build + apt install/`xvfb-run` smoke/uninstall tested) / `Pincullis-Desktop-0.1.0-x86_64.AppImage` (built & SHA-256 verified)
+          - **Checksums**: `SHA256SUMS.txt`
+
+          ### Signing & Notarization Notice
+          These pre-release binaries are **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added.
+
+          ### Source Artifact Runs
+          - macOS (`arm64` + `x64`): workflow run `52491848082`
+          - Windows (`x64` NSIS + portable) & Linux (`x64` DEB + AppImage): workflow run `52493245260`
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          else
+            PRE_FLAG=""
+            if [ "$PRERELEASE" = "true" ]; then PRE_FLAG="--prerelease"; fi
+            gh release create "$TAG" out/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target main \
+              --title "Pincullis Desktop $TAG" \
+              --notes-file release-notes.md \
+              $PRE_FLAG
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isPrerelease,assets
