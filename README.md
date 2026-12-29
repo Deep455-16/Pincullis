@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/logo.svg" width="72" alt="" align="center">
+  <img src="docs/logo.svg" width="72" alt="" align="center">
   <b>Pincullis</b>
 </h1>
 
