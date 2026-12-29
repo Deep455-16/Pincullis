@@ -1,0 +1,20 @@
+{
+  "name": "pincullis-desktop",
+  "version": "0.1.0",
+  "description": "Pincullis Desktop — Universal MCP Security Control Center (macOS, Windows, Linux)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "build:ui": "tsc -p tsconfig.json",
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac --config electron-builder.yml",
+    "dist:win": "electron-builder --win --config electron-builder.yml",
+    "dist:linux": "electron-builder --linux --config electron-builder.yml",
+    "verify:config": "node scripts/verify-package-config.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  }
+}

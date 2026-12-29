@@ -6,3 +6,6 @@ dist/
 *.pincullis.bak.*
 .pincullis-backups/
 .DS_Store
+desktop/node_modules/
+desktop/release/
+desktop/ui/dist/

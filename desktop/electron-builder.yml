@@ -1,0 +1,52 @@
+appId: dev.pincullis.desktop
+productName: Pincullis Desktop
+copyright: Copyright (c) Pincullis Contributors
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/**/*
+  - ui/**/*
+  - "!ui/src/**/*"
+  - build/icon.svg
+  - package.json
+
+extraResources:
+  - from: ../dist
+    to: engine/dist
+  - from: ../package.json
+    to: engine/package.json
+
+mac:
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+linux:
+  category: Development
+  target:
+    - AppImage
+    - deb
+
+publish: null

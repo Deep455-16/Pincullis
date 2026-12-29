@@ -14,8 +14,10 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js',0o755)\"",
-    "lint": "tsc -p tsconfig.lint.json --noEmit",
+    "build": "tsc && tsc -p desktop/tsconfig.json && node -e \"require('fs').chmodSync('dist/cli.js',0o755)\"",
+    "build:desktop-ui": "tsc -p desktop/tsconfig.json",
+    "lint": "tsc -p tsconfig.lint.json --noEmit && tsc -p desktop/tsconfig.json --noEmit",
+    "verify:desktop": "node desktop/scripts/verify-package-config.mjs",
     "test": "npm run build && vitest run",
     "redteam": "npm run build && node dist/cli.js redteam --suite"
   },
