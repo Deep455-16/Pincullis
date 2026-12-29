@@ -48,8 +48,8 @@ jobs:
         run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests remain gated by Pincullis''s no-shell npx launch boundary; Linux-only bwrap test is skipped on Windows."'
 
   validate-macos:
-    name: Validate (macos-14, Node 20/22/24)
-    runs-on: macos-14
+    name: Validate (macos-latest, Node 20/22/24)
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
