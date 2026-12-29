@@ -11,7 +11,25 @@ Approval does not last: a tool can change after you approve it (a rug pull). Too
 ```sh
 npm ci && npm run build
 node dist/cli.js demo      # scripted story and results table, no setup
+node dist/cli.js desktop   # authenticated loopback-only Pincullis Desktop UI
 ```
+
+## Pincullis Desktop (P12)
+
+Pincullis Desktop is a cross-platform MCP security control center (macOS, Windows, and Linux) built directly on the authoritative P1–P11 security engine. It provides 8 views (Overview, AI Environments, MCP Servers, Security Policies, Gateway, Security Events, Audit & Evidence, Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, visual policy presets, transactional backup/rollback, and honest protection verification.
+
+- [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
+- [First-Run Guide](docs/FIRST_RUN_GUIDE.md)
+- [IDE Integration Guide](docs/IDE_INTEGRATION.md)
+- [MCP Configuration & Transport Compatibility](docs/MCP_CONFIGURATION.md)
+- [Visual Security Policies](docs/SECURITY_POLICIES.md)
+- [Gateway & Monitoring](docs/GATEWAY_AND_MONITORING.md)
+- [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
+- [Developer Guide](docs/DEVELOPER_GUIDE.md)
+- [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
+- [P12 Completion Report](P12_COMPLETION_REPORT.md)
+
+> **Honest current limitations:** Only `stdio` MCP transport is enforced by the gateway (Streamable HTTP and legacy SSE remain `UNSUPPORTED / UNPROTECTED`). P9 coordinator HTTP is not remote MCP transport. Interactive call-holding approvals are not yet enforced by the stdio gateway. Code signing and notarization are not configured.
 
 For your own server:
 

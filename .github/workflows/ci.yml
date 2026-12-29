@@ -24,10 +24,14 @@ jobs:
       - run: npm ci --engine-strict
       - run: npm run lint
       - run: npm run build
-      - name: Complete test suite (P1-P11)
+      - name: Desktop packaging & Electron security verification
+        run: npm run verify:desktop
+      - name: Complete test suite (P1-P12)
         run: npm test
       - name: Dedicated P8-P11 security verification
         run: npx vitest run test/p8.test.ts test/p8-integration.test.ts test/p9-coordination.test.ts test/p9-policy-intel.test.ts test/p9-comm-replay.test.ts test/p10-observability-audit.test.ts test/p10-ops-incident.test.ts test/p11-validation.test.ts
+      - name: Dedicated P12 desktop backend & 30-case security matrix
+        run: npx vitest run test/p12-adapters.test.ts test/p12-mcp-transports.test.ts test/p12-policy-editor.test.ts test/p12-verify-monitor.test.ts test/p12-backend.test.ts test/p12-desktop-shell.test.ts test/p12-security-matrix.test.ts
       - name: Example manifest verification
         run: node dist/cli.js verify -m examples/pincullis.yaml
       - name: Red-team suite (72 cases)
