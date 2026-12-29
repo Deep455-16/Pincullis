@@ -12,9 +12,9 @@
     "generate:icons": "node scripts/generate-icons.mjs",
     "stage:engine": "node scripts/stage-engine.mjs",
     "start": "electron .",
-    "dist:mac": "npm run stage:engine && electron-builder --mac --config electron-builder.yml",
-    "dist:win": "npm run stage:engine && electron-builder --win --config electron-builder.yml",
-    "dist:linux": "npm run stage:engine && electron-builder --linux --config electron-builder.yml",
+    "dist:mac": "npm run stage:engine && electron-builder --mac --publish never --config electron-builder.yml",
+    "dist:win": "npm run stage:engine && electron-builder --win --publish never --config electron-builder.yml",
+    "dist:linux": "npm run stage:engine && electron-builder --linux --publish never --config electron-builder.yml",
     "verify:config": "node scripts/verify-package-config.mjs"
   },
   "devDependencies": {

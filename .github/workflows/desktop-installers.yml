@@ -40,22 +40,46 @@ jobs:
       - name: Build macOS installers (arm64 + x64 dmg & zip)
         if: runner.os == 'macOS'
         working-directory: desktop
+        shell: bash
         env:
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
-        run: npm run dist:mac
+          MAC_CSC_LINK_SECRET: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD_SECRET: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD_SECRET: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$MAC_CSC_LINK_SECRET" ]; then
+            export CSC_LINK="$MAC_CSC_LINK_SECRET"
+            export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD_SECRET"
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
+            if [ -n "$APPLE_ID_SECRET" ]; then
+              export APPLE_ID="$APPLE_ID_SECRET"
+              export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD_SECRET"
+              export APPLE_TEAM_ID="$APPLE_TEAM_ID_SECRET"
+            fi
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npm run dist:mac
       - name: Build Windows installers (x64 NSIS + portable)
         if: runner.os == 'Windows'
         working-directory: desktop
+        shell: pwsh
         env:
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
-        run: npm run dist:win
+          WIN_CSC_LINK_SECRET: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD_SECRET: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if ($env:WIN_CSC_LINK_SECRET) {
+            $env:WIN_CSC_LINK = $env:WIN_CSC_LINK_SECRET
+            $env:WIN_CSC_KEY_PASSWORD = $env:WIN_CSC_KEY_PASSWORD_SECRET
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "true"
+          } else {
+            Remove-Item Env:WIN_CSC_LINK -ErrorAction SilentlyContinue
+            Remove-Item Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+          }
+          npm run dist:win
       - name: Build Linux installers (x64 AppImage + deb)
         if: runner.os == 'Linux'
         working-directory: desktop
@@ -127,12 +151,22 @@ jobs:
           if (-not $startMenuLnk) { Write-Warning "Start Menu shortcut not detected in runner profile" } else { Write-Host "Verified Start Menu shortcut: $($startMenuLnk[0].FullName)" }
 
           Write-Host "Running packaged Windows NSIS app smoke test with restricted PATH..."
+          $stderrPath = Join-Path (Get-Location) "desktop\release\smoke-stderr-windows-x64.log"
           $oldPath = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           try {
-            $smokeProc = Start-Process -FilePath $appExe -ArgumentList "--smoke-test", "--state-dir=$stateDir", "--smoke-out=$reportPath" -Wait -PassThru
+            $smokeProc = Start-Process -FilePath $appExe -ArgumentList "--smoke-test", "--state-dir=$stateDir", "--smoke-out=$reportPath" -RedirectStandardError $stderrPath -Wait -PassThru
           } finally {
             $env:PATH = $oldPath
+          }
+          if (Test-Path $stderrPath) {
+            $errText = Get-Content $stderrPath -Raw
+            if ($errText) { Write-Host "STDERR:`n$errText" }
+          }
+          if (Test-Path $reportPath) {
+            Write-Host "SMOKE REPORT:`n$(Get-Content $reportPath -Raw)"
+          } else {
+            Write-Warning "Smoke report was not created at $reportPath"
           }
           if ($smokeProc.ExitCode -ne 0) { throw "Windows NSIS smoke test exited with code $($smokeProc.ExitCode)" }
           $report = Get-Content $reportPath -Raw | ConvertFrom-Json
@@ -164,6 +198,7 @@ jobs:
             } finally {
               $env:PATH = $oldPath2
             }
+            if (Test-Path $pReport) { Write-Host "PORTABLE SMOKE REPORT:`n$(Get-Content $pReport -Raw)" }
             if ($pProc.ExitCode -ne 0) { throw "Portable EXE smoke test failed with code $($pProc.ExitCode)" }
             $pr = Get-Content $pReport -Raw | ConvertFrom-Json
             if (-not ($pr.ok -and $pr.isPackaged -and $pr.cliSelfTestOk)) {
@@ -181,7 +216,10 @@ jobs:
           dpkg-deb --info "$DEB"
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb "./$DEB"
-          APP_BIN=$(dpkg -L pincullis-desktop | grep -E '/pincullis-desktop$' | head -n 1)
+          APP_BIN="/opt/Pincullis Desktop/pincullis-desktop"
+          if [ ! -x "$APP_BIN" ]; then
+            APP_BIN="$(command -v pincullis-desktop)"
+          fi
           echo "Installed Linux binary: $APP_BIN"
           test -x "$APP_BIN"
           STATE_DIR="$(mktemp -d /tmp/pincullis-smoke-linux.XXXXXX)"
