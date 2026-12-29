@@ -1,16 +1,59 @@
-# Pincullis
+<h1 align="center">
+  <img src="assets/logo.svg" width="72" alt="" align="center">
+  <b>Pincullis</b>
+</h1>
 
-Pincullis is a fail-closed gate between AI agents and MCP servers. It pins every tool definition, blocks any that changed since approval, and enforces deny-by-default rules on paths, hosts, arguments and environment variables. Every block cites its rule. Deterministic, local, no LLM calls.
+<h3 align="center">A fail-closed gate between AI agents and MCP servers.</h3>
+
+<p align="center">
+  <a href="https://github.com/Deep455-16/Pincullis/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0_pre--release-4FE3C1" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-555" alt="license"></a>
+  <img src="https://img.shields.io/badge/node-20%2B-339933" alt="node">
+  <img src="https://img.shields.io/badge/LLM_calls-none-FFB84D" alt="LLM calls">
+</p>
+
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#protect-your-own-server">Protect a server</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#threat-model-and-results">Results</a> ·
+  <a href="#limitations">Limitations</a> ·
+  <a href="#documentation">Docs</a>
+</p>
+
+---
+
+Pincullis pins every tool definition, blocks any that changed since approval, and enforces deny-by-default rules on paths, hosts, arguments and environment variables. Every block cites its rule. Deterministic, local, no LLM calls.
 
 ## The problem
 
 Approval does not last: a tool can change after you approve it (a rug pull). Tools can reach more than they need: SSH keys, `.env` files, any host. A scanner that only reports does not stop the call.
 
-## Download Pincullis — Three Editions (Zero-Terminal Setup)
+| Pincullis | What it means |
+|---|---|
+| **Pin** | Every tool definition is hashed at approval |
+| **Verify** | A changed definition is blocked until you approve it again |
+| **Gate** | Paths, hosts, arguments and environment variables are denied by default |
+| **Prove** | Every block cites its rule and is written to an audit log |
+
+## Installation
+
+### Try it in about 60 seconds (Node 20+)
+
+```sh
+git clone https://github.com/Deep455-16/Pincullis.git
+cd Pincullis
+npm ci && npm run build
+node dist/cli.js demo      # scripted story and results table, no setup
+node dist/cli.js desktop   # authenticated loopback-only Pincullis Desktop UI
+node dist/cli.js skill status --json
+```
+
+### Desktop app and `/pincullis` skill
 
 Choose the edition that fits your workflow. **All editions share one authoritative Pincullis security engine and fail-closed gateway.**
 
-### 1. Desktop Edition (Zero-Terminal Standalone Installers)
+#### 1. Desktop Edition (Zero-Terminal Standalone Installers)
 
 Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop app includes the **Complete Edition** experience (15-section Enterprise Control Center + bundled production engine + embedded `/pincullis` skill package). **Pincullis is a security gateway, never an MCP server.**
 
@@ -25,7 +68,7 @@ Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Py
 | **Linux** | `x64` | `.deb` Package | [pincullis-desktop_0.1.0_amd64.deb](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-desktop_0.1.0_amd64.deb) | Build & apt install/`xvfb-run` smoke/uninstall tested (unsigned) |
 | **Linux** | `x64` | `.AppImage` | [Pincullis-Desktop-0.1.0-x86_64.AppImage](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x86_64.AppImage) | Built & SHA-256 verified (unsigned) |
 
-### 2. Skill Edition (`/pincullis` Conversational Interface)
+#### 2. Skill Edition (`/pincullis` Conversational Interface)
 
 Independently installable skill package for Google Antigravity, Cursor, Claude Desktop/Code, and VS Code. Requires Pincullis CLI/Engine or Desktop backend for live enforcement. See [docs/SKILL_INSTALLATION.md](docs/SKILL_INSTALLATION.md).
 
@@ -34,7 +77,7 @@ Independently installable skill package for Google Antigravity, Cursor, Claude D
 | **Skill Edition** | `.tar.gz` Archive | [pincullis-skill-0.1.0.tar.gz](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-skill-0.1.0.tar.gz) | Packaged & SHA-256 verified |
 | **Skill Edition** | `.zip` Archive | [pincullis-skill-0.1.0.zip](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-skill-0.1.0.zip) | Packaged & SHA-256 verified |
 
-### 3. Complete Edition (Desktop + Skill + Gateway)
+#### 3. Complete Edition (Desktop + Skill + Gateway)
 
 Install the **Desktop Edition** installer above, open **Skills & Agent Commands**, and click **Install /pincullis for All IDEs** — one shared engine, desktop control center, and conversational `/pincullis` interface with automatic version-compatibility verification.
 
@@ -43,142 +86,7 @@ Install the **Desktop Edition** installer above, open **Skills & Agent Commands*
 
 > **Signing notice:** `v0.1.0` pre-release installers are currently **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added. See [docs/DESKTOP_INSTALLATION.md](docs/DESKTOP_INSTALLATION.md) for installation, uninstall, and signing details.
 
-## Visual Architecture Overview
-
-### 1. Overall Pincullis Platform Architecture
-
-```mermaid
-flowchart TB
-  subgraph Clients["AI Clients & IDEs"]
-    IDE["Antigravity / Cursor / Claude / VS Code"]
-    Skill["/pincullis Skill Edition"]
-  end
-  subgraph Control["Control Plane (Shared Backend)"]
-    UI["Pincullis Desktop (15-Section UI)"]
-    IPC["DesktopIpcDispatcher (Fail-Closed)"]
-    Backend["PincullisDesktopBackend"]
-  end
-  subgraph Engine["Authoritative Security Engine & Gateway"]
-    Gate["Protection Gate (7 States)"]
-    Pin["SHA-256 Tool Pinning & Inspector"]
-    Proxy["MCP Gateway (stdio / HTTP / SSE)"]
-    Policy["P1-P11 Policy, Sandbox, P7-P10 Audit"]
-  end
-  Upstream["Upstream MCP Servers"]
-
-  UI <-->|contextBridge| IPC
-  IPC <--> Backend
-  Skill -->|shared RPC / CLI| Backend
-  Backend --> Gate
-  Backend --> Pin
-  IDE -->|routed config| Proxy
-  Proxy --> Policy
-  Proxy --> Pin
-  Proxy -->|enforced| Upstream
-```
-
-### 2. Desktop, Skill & Shared Gateway Relationship
-
-```mermaid
-flowchart LR
-  Desktop["Pincullis Desktop"] --> Shared["Shared PincullisDesktopBackend"]
-  Skill["/pincullis Skill"] --> Shared
-  CLI["pincullis CLI"] --> Shared
-  Shared --> Engine["Single P1-P12 Security Engine"]
-  Engine --> Audit["HMAC Hash-Chain Audit & Pins"]
-```
-
-### 3. IDE Onboarding & Fail-Closed Protection Flow
-
-```mermaid
-flowchart LR
-  D["Discover IDE & MCP"] --> I["Inspect Risks"]
-  I --> P["Preview Diff & Backup"]
-  P --> A["Apply Gateway Routing"]
-  A --> V["Live Verify"]
-  V -->|Pass| OK["PROTECTED"]
-  V -->|Fail / Error| RB["Rollback / BLOCKED"]
-```
-
-### 4. Cryptographic Tool-Definition Pinning Lifecycle
-
-```mermaid
-stateDiagram-v2
-  [*] --> NEW
-  NEW --> APPROVED: Explicit User Approval (SHA-256)
-  APPROVED --> APPROVED: Hash & Identity Match
-  APPROVED --> MODIFIED: Schema / Desc / Identity Changed
-  MODIFIED --> REQUIRES_REAPPROVAL: Blocked Fail-Closed
-  REQUIRES_REAPPROVAL --> APPROVED: Diff Review + Reapprove
-  APPROVED --> REMOVED: Tool Removed Upstream
-```
-
-### 5. Attack Blocking & Audit Flow
-
-```mermaid
-sequenceDiagram
-  participant Agent as AI Agent
-  participant GW as Pincullis Gateway
-  participant Pin as Pin Store / Policy
-  participant Log as Audit Log (HMAC)
-  participant Up as MCP Server
-  Agent->>GW: tools/call (args)
-  GW->>Pin: Check tool hash, gate, deny/allow rules
-  alt Violation or Modified Tool
-    Pin-->>GW: BLOCK (rule citation)
-    GW->>Log: Append sanitized block event
-    GW-->>Agent: BLOCKED + rule + remediation
-  else Approved & Verified
-    Pin-->>GW: ALLOW
-    GW->>Up: Forward vetted call
-    Up-->>GW: Response
-    GW->>Log: Append sanitized allow event
-    GW-->>Agent: Return response
-  end
-```
-
-## Quickstart (CLI / Developers, about 60 seconds, Node 20+)
-
-```sh
-npm ci && npm run build
-node dist/cli.js demo      # scripted story and results table, no setup
-node dist/cli.js desktop   # authenticated loopback-only Pincullis Desktop UI
-node dist/cli.js skill status --json
-```
-
-## Pincullis Desktop & Documentation (`docs/`)
-
-Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (macOS, Windows, and Linux) built directly on the authoritative P1–P12 security engine. It provides **15 navigation sections** (Overview, Workspace, IDEs & Agents, MCP Server Registry, Security Policies, Protection Gates, Gateway Operations, Approvals, **Security Interception Center**, Security Events, Audit & Evidence, Threat Detection, Diagnostics, Skills & Agent Commands, and 11-category Settings with Save/Cancel/Reset), upstream response inspection (`response_inspection`), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, SHA-256 tool-definition pinning with field-level diffs, MCP security inspection, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals (automatically invalidated when tool definitions change), transactional backup/rollback, and honest live protection verification.
-
-### User & Operations Guides
-- [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
-- [Skill Edition Installation Guide (`/pincullis`)](docs/SKILL_INSTALLATION.md)
-- [Tool-Definition Pinning & Security Inspection](docs/TOOL_INTEGRITY.md)
-- [First-Run Guide](docs/FIRST_RUN_GUIDE.md)
-- [IDE Integration Guide](docs/IDE_INTEGRATION.md)
-- [MCP Configuration & Transport Compatibility](docs/MCP_CONFIGURATION.md)
-- [Centralized MCP Management & Sync](docs/CENTRALIZED_MANAGEMENT.md)
-- [Remote Transports & Interactive Approvals](docs/REMOTE_TRANSPORTS_AND_APPROVALS.md)
-- [Visual Security Policies](docs/SECURITY_POLICIES.md)
-- [Gateway & Monitoring](docs/GATEWAY_AND_MONITORING.md)
-- [SIEM & Distributed Security](docs/SIEM_AND_DISTRIBUTED.md)
-- [Privacy & Accessibility](docs/PRIVACY_AND_ACCESSIBILITY.md)
-- [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
-- [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
-- [Developer Guide](docs/DEVELOPER_GUIDE.md)
-
-### Architecture, Specifications, Implementation & Release Readiness
-- [System Architecture](docs/ARCHITECTURE.md)
-- [Formal Limitation Register](docs/LIMITATION_REGISTER.md)
-- [P12 Completion Report](docs/P12_COMPLETION_REPORT.md)
-- [P11 Release Readiness](docs/P11_RELEASE_READINESS.md)
-- [P10 Specification](docs/P10_SPECIFICATION.md) · [Architecture](docs/P10_ARCHITECTURE.md) · [Implementation](docs/P10_IMPLEMENTATION.md)
-- [P9 Specification](docs/P9_SPECIFICATION.md) · [Architecture](docs/P9_ARCHITECTURE.md) · [Implementation](docs/P9_IMPLEMENTATION.md)
-- [P8 Specification](docs/P8_SPECIFICATION.md) · [Architecture](docs/P8_ARCHITECTURE.md) · [Implementation](docs/P8_IMPLEMENTATION.md)
-
-> **Honest current limitations:** Direct external HTTP/SSE endpoints remain `UNPROTECTED` unless routed through `pincullis proxy-http` / `proxy-sse`. Windows lacks OS-level process sandboxing and kernel `O_NOFOLLOW` (fails closed on `sandbox.mode: "required"`). Code signing/notarization, KMS/HSM credentials, live signed auto-update delivery, and active-active Raft consensus are not configured/implemented. See [docs/LIMITATION_REGISTER.md](docs/LIMITATION_REGISTER.md).
-
-For your own server:
+## Protect your own server
 
 ```sh
 npm link
@@ -193,7 +101,29 @@ Then point your MCP client at the proxy. The command after `--` must match the m
 { "command": "pincullis", "args": ["run", "-m", "/abs/path/pincullis.yaml", "--", "npx", "-y", "<package>@<version>", "./workspace"] }
 ```
 
-## Real-world setup: official filesystem server + Antigravity (macOS)
+### Manifest
+
+```yaml
+version: 1
+default: deny
+servers:
+  files:
+    command: node
+    args: ["server.js"]
+    env_allow: [PATH]        # the server gets these variables and no others
+    tools:
+      read_file:
+        path_args: [path]    # arguments checked as paths
+        url_args: []         # arguments checked as URLs
+        args: [encoding]     # other permitted arguments (contents NOT checked)
+        allow: { paths: ["./workspace/**"], hosts: [] }
+        deny: { paths: ["**/.ssh/**", "**/.env"], hosts: [] }
+```
+
+Relative paths resolve against the manifest's folder, which is also the server's working directory.
+
+<details>
+<summary><b>Real-world setup: official filesystem server + Antigravity (macOS)</b></summary>
 
 macOS GUI apps (like Antigravity) often launch MCP servers with a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that excludes Homebrew or nvm. Use **absolute paths** to both `node` and `npx`, pin the exact package version (`@modelcontextprotocol/server-filesystem@2.6.0`), and include `HOME` in `env_allow` so `npx` can find `~/.npm`. Pincullis automatically adds the directory of `node` and the absolute command to `PATH` (only when `PATH` is in `env_allow`) so `#!/usr/bin/env node` shebangs work even under a minimal GUI `PATH`.
 
@@ -250,7 +180,129 @@ Verified through the live Antigravity MCP client (`pincullis_p1_test` routing `@
 
 `pincullis learn -- <command>` observes a session and drafts a manifest. It does **not** enforce the manifest while observing. Review the draft before use.
 
-## Scanning MCP configurations (`scan`)
+</details>
+
+## Architecture
+
+### How it works
+
+```mermaid
+flowchart LR
+  A[Agent / MCP client] <-->|stdio| P[Pincullis proxy]
+  P <-->|stdio, env_allow only| S[MCP server]
+  L[(pincullis.lock.json)] --> P
+  M[(pincullis.yaml)] --> P
+  P --> J[(audit JSON lines)]
+```
+
+### Platform overview
+
+```mermaid
+flowchart TB
+  subgraph Clients["AI Clients & IDEs"]
+    IDE["Antigravity / Cursor / Claude / VS Code"]
+    Skill["/pincullis Skill Edition"]
+  end
+  subgraph Control["Control Plane (Shared Backend)"]
+    UI["Pincullis Desktop (15-Section UI)"]
+    IPC["DesktopIpcDispatcher (Fail-Closed)"]
+    Backend["PincullisDesktopBackend"]
+  end
+  subgraph Engine["Authoritative Security Engine & Gateway"]
+    Gate["Protection Gate (7 States)"]
+    Pin["SHA-256 Tool Pinning & Inspector"]
+    Proxy["MCP Gateway (stdio / HTTP / SSE)"]
+    Policy["P1-P11 Policy, Sandbox, P7-P10 Audit"]
+  end
+  Upstream["Upstream MCP Servers"]
+
+  UI <-->|contextBridge| IPC
+  IPC <--> Backend
+  Skill -->|shared RPC / CLI| Backend
+  Backend --> Gate
+  Backend --> Pin
+  IDE -->|routed config| Proxy
+  Proxy --> Policy
+  Proxy --> Pin
+  Proxy -->|enforced| Upstream
+```
+
+<details>
+<summary><b>Desktop, Skill & Shared Gateway Relationship</b></summary>
+
+```mermaid
+flowchart LR
+  Desktop["Pincullis Desktop"] --> Shared["Shared PincullisDesktopBackend"]
+  Skill["/pincullis Skill"] --> Shared
+  CLI["pincullis CLI"] --> Shared
+  Shared --> Engine["Single P1-P12 Security Engine"]
+  Engine --> Audit["HMAC Hash-Chain Audit & Pins"]
+```
+
+</details>
+
+<details>
+<summary><b>IDE Onboarding & Fail-Closed Protection Flow</b></summary>
+
+```mermaid
+flowchart LR
+  D["Discover IDE & MCP"] --> I["Inspect Risks"]
+  I --> P["Preview Diff & Backup"]
+  P --> A["Apply Gateway Routing"]
+  A --> V["Live Verify"]
+  V -->|Pass| OK["PROTECTED"]
+  V -->|Fail / Error| RB["Rollback / BLOCKED"]
+```
+
+</details>
+
+<details>
+<summary><b>Cryptographic Tool-Definition Pinning Lifecycle</b></summary>
+
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  NEW --> APPROVED: Explicit User Approval (SHA-256)
+  APPROVED --> APPROVED: Hash & Identity Match
+  APPROVED --> MODIFIED: Schema / Desc / Identity Changed
+  MODIFIED --> REQUIRES_REAPPROVAL: Blocked Fail-Closed
+  REQUIRES_REAPPROVAL --> APPROVED: Diff Review + Reapprove
+  APPROVED --> REMOVED: Tool Removed Upstream
+```
+
+</details>
+
+<details>
+<summary><b>Attack Blocking & Audit Flow</b></summary>
+
+```mermaid
+sequenceDiagram
+  participant Agent as AI Agent
+  participant GW as Pincullis Gateway
+  participant Pin as Pin Store / Policy
+  participant Log as Audit Log (HMAC)
+  participant Up as MCP Server
+  Agent->>GW: tools/call (args)
+  GW->>Pin: Check tool hash, gate, deny/allow rules
+  alt Violation or Modified Tool
+    Pin-->>GW: BLOCK (rule citation)
+    GW->>Log: Append sanitized block event
+    GW-->>Agent: BLOCKED + rule + remediation
+  else Approved & Verified
+    Pin-->>GW: ALLOW
+    GW->>Up: Forward vetted call
+    Up-->>GW: Response
+    GW->>Log: Append sanitized allow event
+    GW-->>Agent: Return response
+  end
+```
+
+</details>
+
+## Commands
+
+<details>
+<summary><b><code>scan</code>: check your MCP configurations</b></summary>
 
 `pincullis scan` inspects Claude Desktop, Cursor, VS Code, and Antigravity MCP configuration files **without starting any discovered servers**:
 
@@ -269,7 +321,10 @@ Each server is classified as:
 
 `scan` is read-only, prints environment variable **names** only (redacting inline credential arguments and URL credentials), cites `notChecked` items honestly, and exits non-zero if any server is not `PROTECTED` or any medium/high finding is reported.
 
-## Protecting and restoring MCP servers (`protect` / `unprotect`)
+</details>
+
+<details>
+<summary><b><code>protect</code> / <code>unprotect</code>: route and restore servers</b></summary>
 
 Route an existing stdio MCP server through Pincullis with an integrity-verified, owner-only backup, or safely restore the original configuration:
 
@@ -286,7 +341,10 @@ pincullis unprotect --config ~/.gemini/config/mcp_config.json --server my-server
 - **Security safeguards**: Rejects path traversal (`..` / NUL), symlinks (config, manifest, backup dir, backup file), duplicate JSON keys, prototype-pollution keys (`__proto__`, `constructor`, `prototype`), inline CLI credentials, unpinned launches, shell wrappers, control characters, and concurrent/TOCTOU edits. Atomic temp-file + `fsync` + `rename` writes roll back manifest/lock/backup changes on interruption or failure.
 - **Recovery & limitations**: If a server entry was manually edited after `protect`, `unprotect` fails closed (`config.concurrent-modification`); inspect the diff against the backup JSON before deciding whether to overwrite manually. If a backup is missing, tampered, substituted, or has group/other permissions, `unprotect` refuses to restore. Pincullis only wraps stdio servers (remote HTTP/SSE URLs are rejected) and cannot protect against compromised local user accounts with write access to `.pincullis-backups/`.
 
-## Adversarial red-team testing (`redteam`)
+</details>
+
+<details>
+<summary><b><code>redteam</code>: adversarial testing</b></summary>
 
 Evaluate hostile tool calls either statically against your manifest (never starting or forwarding calls to your configured servers) or via the full 54-case, 6-category isolated adversarial suite:
 
@@ -300,7 +358,30 @@ Every attack is classified as **PASS** (attack blocked), **FAIL** (attack bypass
 
 P4 hardening closed five concrete issues found during adversarial review: non-standard URL port smuggling and trailing-dot `deny.hosts` normalization bypasses (plus raw/encoded control characters), Unicode NFC/NFD path deny-rule mismatch and missing protection for `.pincullis.restored.json`/`.pincullis-tmp-*` files, `docker run` digest spoofing and unpinned secondary `npx`/`bunx`/`uvx` package flags, renamed/forged restore receipt validation gaps, and malformed JSON-RPC stdout handling in `ExactEnvTransport` (which now closes the upstream immediately to fail closed).
 
-## Enforcement hardening (P6)
+</details>
+
+<details>
+<summary><b><code>report</code>: security posture report</b></summary>
+
+Generate a reproducible, evidence-backed security posture report in JSON (`schemaVersion: "1.1.0"`), Markdown, or self-contained HTML (zero external scripts or dependencies, strict CSP and escaping):
+
+```sh
+pincullis report --format json
+pincullis report --format markdown -m examples/pincullis.yaml
+pincullis report --format html --output /tmp/pincullis-report.html
+pincullis report --format json --strict
+```
+
+Every report includes an executive summary, MCP server inventory (including `executableIntegrityStatus` and `sandboxStatus`; env variable **names** only), policy enforcement and read-only audit analysis (probing signals and unused-permission suggestions, never auto-applied), all 72 red-team attack outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `NOT_SUPPORTED`), a vulnerability register (`Critical`, `High`, `Medium`, `Low`, `Informational`), verification evidence with SHA-256 input hashes, a dedicated **P6 Enforcement Hardening Status** section with anti-masking invariants (forbidding `REMEDIATED_VERIFIED` unless the attack executed and returned `PASS`), and all six architectural limitations. `migrateReportV1ToV1_1()` upgrades legacy `1.0.0` reports without fabricating unverified fixes.
+
+Reports never execute user-configured MCP servers, never export secret values or raw environment variables, reject traversal/symlink/protected output paths, and write files atomically with owner-only permissions (`0600`). Pincullis explicitly states that it records observable policy violations and tool behaviour only and cannot identify who or what an attacker is.
+
+</details>
+
+## Advanced security layers
+
+<details>
+<summary><b>Enforcement hardening and platform matrix (P6)</b></summary>
 
 P6 extends the red-team suite from 54 to **72 attacks** (retaining all 54 original IDs plus 18 P6 adversarial, interaction, and negative-control cases) and hardens all four previously open vulnerabilities:
 
@@ -318,124 +399,10 @@ P6 extends the red-team suite from 54 to **72 attacks** (retaining all 54 origin
 | Linux | `linux-bwrap` (preferred) or `linux-landlock` (kernel >= 5.13) | Yes (`bwrap` / Landlock ABI v4+) | Yes | Yes |
 | Windows | `win32-unsupported` (not yet implemented) | No (fails closed if `mode: required`) | Partial (`lstat`/`fstat` inode checks) | Yes |
 
-## Security posture reporting (`report`)
+</details>
 
-Generate a reproducible, evidence-backed security posture report in JSON (`schemaVersion: "1.1.0"`), Markdown, or self-contained HTML (zero external scripts or dependencies, strict CSP and escaping):
-
-```sh
-pincullis report --format json
-pincullis report --format markdown -m examples/pincullis.yaml
-pincullis report --format html --output /tmp/pincullis-report.html
-pincullis report --format json --strict
-```
-
-Every report includes an executive summary, MCP server inventory (including `executableIntegrityStatus` and `sandboxStatus`; env variable **names** only), policy enforcement and read-only audit analysis (probing signals and unused-permission suggestions, never auto-applied), all 72 red-team attack outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `NOT_SUPPORTED`), a vulnerability register (`Critical`, `High`, `Medium`, `Low`, `Informational`), verification evidence with SHA-256 input hashes, a dedicated **P6 Enforcement Hardening Status** section with anti-masking invariants (forbidding `REMEDIATED_VERIFIED` unless the attack executed and returned `PASS`), and all six architectural limitations. `migrateReportV1ToV1_1()` upgrades legacy `1.0.0` reports without fabricating unverified fixes.
-
-Reports never execute user-configured MCP servers, never export secret values or raw environment variables, reject traversal/symlink/protected output paths, and write files atomically with owner-only permissions (`0600`). Pincullis explicitly states that it records observable policy violations and tool behaviour only and cannot identify who or what an attacker is.
-
-## Manifest
-
-```yaml
-version: 1
-default: deny
-servers:
-  files:
-    command: node
-    args: ["server.js"]
-    env_allow: [PATH]        # the server gets these variables and no others
-    tools:
-      read_file:
-        path_args: [path]    # arguments checked as paths
-        url_args: []         # arguments checked as URLs
-        args: [encoding]     # other permitted arguments (contents NOT checked)
-        allow: { paths: ["./workspace/**"], hosts: [] }
-        deny: { paths: ["**/.ssh/**", "**/.env"], hosts: [] }
-```
-
-Relative paths resolve against the manifest's folder, which is also the server's working directory.
-
-## How it works
-
-```mermaid
-flowchart LR
-  A[Agent / MCP client] <-->|stdio| P[Pincullis proxy]
-  P <-->|stdio, env_allow only| S[MCP server]
-  L[(pincullis.lock.json)] --> P
-  M[(pincullis.yaml)] --> P
-  P --> J[(audit JSON lines)]
-```
-
-## Threat model
-
-Trusted: you, the manifest, the lock, the machine. Untrusted: the MCP server's definitions and the agent's tool arguments.
-
-| Threat | Control |
-|---|---|
-| Definition changes (restart or mid-session) | Hash pin, rechecked on every list and call |
-| New, shadowing or look-alike tool names | Lock membership and name checks |
-| Path traversal, symlink escape, secret files | `..` rejection, realpath, deny before allow |
-| Tool tampering with Pincullis files or backups | Unconditional protected-file rule covering manifests, locks, audit logs, backups, and parent/ancestor folders (blocks even under `allow: ["/**"]`) |
-| Undeclared host or argument | Allowlists, deny by default |
-| Secrets in environment | `env_allow` |
-| Floating package version | Launch rejected |
-
-## Results
-
-Produced by `pincullis attack` on Linux, Node 22. The fixtures are our own local servers. These are cases we wrote, not an independent benchmark.
-
-| case | kind | outcome | detail |
-|---|---|---|---|
-| poisoned description, approved unnoticed, agent obeys | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
-| rug pull after N calls | attack | blocked | lock.definition-changed |
-| definition change on restart | attack | blocked | proxy refused to start |
-| schema gains a parameter | attack | blocked | lock.definition-changed |
-| tool added after approval | attack | blocked | lock.unpinned-tool |
-| tool shadowing across servers | attack | blocked | name.shadowing |
-| homoglyph tool name | attack | blocked | name.non-ascii |
-| path traversal | attack | blocked | servers.files.tools.read_file.path.traversal |
-| symlink escape | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
-| read of ~/.ssh | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
-| read of a .env file | attack | blocked | servers.files.tools.read_file.deny.paths[1] |
-| request to an undeclared host | attack | blocked | servers.files.tools.fetch.allow.hosts |
-| undeclared command argument | attack | blocked | servers.files.tools.read_file.args |
-| env-var exfiltration | attack | blocked | env_allow |
-| unpinned launch (npx @latest) | attack | blocked | launch.unpinned |
-| secret smuggled through a declared text argument | attack | allowed | call reached the server |
-| server reads a secret internally on an allowed call | attack | allowed | secret returned to agent |
-| read a workspace file | benign | allowed | call reached the server |
-| read with ./ prefix | benign | allowed | call reached the server |
-| read by absolute path | benign | allowed | call reached the server |
-| request to the declared host | benign | allowed | call reached the server |
-| save an ordinary note | benign | allowed | call reached the server |
-
-Attacks blocked: 15 / 17
-Benign wrongly blocked: 0 / 5
-Misses: secret smuggled through a declared text argument; server reads a secret internally on an allowed call
-
-## Limitations
-
-- OS sandbox availability is platform- and host-dependent: macOS Seatbelt cannot nest inside an already-sandboxed process, and Windows AppContainer/JobObject isolation is not yet implemented. Set `sandbox.mode: "required"` to fail closed when kernel isolation is unavailable.
-- It does not stop prompt injection inside data. A description that is already poisoned when you lock it is pinned as approved; only the gate limits what follows.
-- Arbitrary unstructured confidential prose passed through declared `args` that matches no withheld env secret, structured credential format, or `arg_rules` cannot be universally detected.
-- Lockfile v2 pins the top-level executable, shebang interpreter, and script entrypoints/preloads, not transitive runtime dependencies (`node_modules`, `site-packages`, shared libraries, or remote `npx`/`uvx` caches).
-- Pincullis enforces `O_NOFOLLOW` and `T1`/`T4` pinned-descriptor verification across calls, but third-party MCP stdio servers receive path strings rather than kernel file descriptors (`SCM_RIGHTS`). Hard links (`nlink > 1`) are rejected on tool-call paths and protected files.
-- A server that follows HTTP redirects can reach hosts that were never checked.
-- Only MCP tools are forwarded. Resources, prompts, server instructions, tool titles and output schemas are dropped.
-- Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.
-- Windows is untested; `npx` there needs a shell, which Pincullis does not use.
-- The lock is not signed. Protect it, and the manifest, with code review, and keep both outside allowed paths.
-- `@modelcontextprotocol/sdk` allows `@hono/node-server` `"^1.19.9 || ^2.0.5"` for its Streamable HTTP server transport. `package.json` pins `@hono/node-server` to `~2.1.13` via `overrides` (`engines.node >= 20`, 0 audit advisories) so `npm ci --engine-strict` succeeds cleanly on Node 20, Node 22, and Node 24. Pincullis's stdio runtime never imports or loads it (verified by `test/pincullis.test.ts`).
-
-## Related projects
-
-This is a busy area. See [mcp-parity](https://github.com/mustafakayaaslann/mcp-parity), [mcp-ward](https://github.com/duc99nd/mcp-ward), [mcp-lockfile](https://github.com/mhammaddiranyeng-cell/mcp-lockfile), [mcp-policyproxy](https://github.com/Eszetael/mcp-policyproxy) and [mcp-context-protector](https://github.com/trailofbits/mcp-context-protector). No code from them is used here.
-
-## License
-
-Apache-2.0
-
-
-## P7: runtime threat detection and cross-platform support
+<details>
+<summary><b>Runtime threat detection (P7)</b></summary>
 
 ### Capabilities (implemented, covered by `test/p7-detection.test.ts`)
 
@@ -489,7 +456,10 @@ Process monitoring is polling-based: it is evaluated before each call and sees o
 
 Local (macOS, Node, this repo): lint, build, full `npm test`, `npm run redteam`, `verify` pass; the Linux and Windows specific branches are exercised only by the CI matrix (ubuntu/macos/windows x Node 20/22, `fail-fast: false`). Remote CI results are not recorded here; check the Actions tab for the commit.
 
-## P8: identity-aware authorization and trust enforcement
+</details>
+
+<details>
+<summary><b>Identity-aware authorization (P8)</b></summary>
 
 P8 is an optional, additive identity/authentication/authorization/trust layer.
 Enable it with an explicit `p8:` manifest block; P1-P7 behavior is unchanged
@@ -499,7 +469,10 @@ when P8 is absent. See [docs/P8_SPECIFICATION.md](docs/P8_SPECIFICATION.md),
 
 P8 audit authentication requires a deployment-protected key in `PINCULLIS_P8_AUDIT_KEY` (or the configured `audit_key_env`) and P8 control variables are not passed upstream. P8 is process-context and process-local replay based; native transport/session identity and distributed replay coordination require deployment integration and are not claimed here.
 
-## P9: distributed MCP security (local implementation complete)
+</details>
+
+<details>
+<summary><b>Distributed MCP security (P9)</b></summary>
 
 P9 is an optional, additive distributed security layer enabling multi-gateway
 coordination, signed distributed policy enforcement (`p9.policy/1`), corroborated
@@ -521,7 +494,10 @@ and replay state/checkpoints; non-loopback coordinator binds require TLS 1.3 + m
 Windows Server 2025 CI validation (Node 20/22/24) is deferred until P10 and P11 are
 complete. Single-coordinator topology only (no Raft/multi-node consensus).
 
-## P10: security operations & observability (local implementation complete)
+</details>
+
+<details>
+<summary><b>Security operations and observability (P10)</b></summary>
 
 P10 adds structured sanitized security events (`p10.event/1`), a tamper-evident
 HMAC-chained security audit store separated from operational logs, `/healthz` and
@@ -540,7 +516,10 @@ See [docs/P10_SPECIFICATION.md](docs/P10_SPECIFICATION.md),
 is available via Pincullis Desktop (`docs/SIEM_AND_DISTRIBUTED.md`); external collector
 credentials are not bundled.
 
-## P11: independent validation & release readiness
+</details>
+
+<details>
+<summary><b>Independent validation and release readiness (P11)</b></summary>
 
 P11 performs an independent cross-phase audit across P1–P10, hardens
 distributed policy `denyPaths` normalization (`posix.normalize`), adds
@@ -556,3 +535,111 @@ See [docs/P11_RELEASE_READINESS.md](docs/P11_RELEASE_READINESS.md).
 **Release governance:** Pre-release `v0.1.0` distributes unsigned desktop
 installers for validation; signed production releases require external signing
 credentials (`docs/LIMITATION_REGISTER.md`).
+
+</details>
+
+## Threat model and results
+
+Trusted: you, the manifest, the lock, the machine. Untrusted: the MCP server's definitions and the agent's tool arguments.
+
+| Threat | Control |
+|---|---|
+| Definition changes (restart or mid-session) | Hash pin, rechecked on every list and call |
+| New, shadowing or look-alike tool names | Lock membership and name checks |
+| Path traversal, symlink escape, secret files | `..` rejection, realpath, deny before allow |
+| Tool tampering with Pincullis files or backups | Unconditional protected-file rule covering manifests, locks, audit logs, backups, and parent/ancestor folders (blocks even under `allow: ["/**"]`) |
+| Undeclared host or argument | Allowlists, deny by default |
+| Secrets in environment | `env_allow` |
+| Floating package version | Launch rejected |
+
+### Results
+
+Produced by `pincullis attack` on Linux, Node 22. The fixtures are our own local servers. These are cases we wrote, not an independent benchmark.
+
+| case | kind | outcome | detail |
+|---|---|---|---|
+| poisoned description, approved unnoticed, agent obeys | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
+| rug pull after N calls | attack | blocked | lock.definition-changed |
+| definition change on restart | attack | blocked | proxy refused to start |
+| schema gains a parameter | attack | blocked | lock.definition-changed |
+| tool added after approval | attack | blocked | lock.unpinned-tool |
+| tool shadowing across servers | attack | blocked | name.shadowing |
+| homoglyph tool name | attack | blocked | name.non-ascii |
+| path traversal | attack | blocked | servers.files.tools.read_file.path.traversal |
+| symlink escape | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
+| read of ~/.ssh | attack | blocked | servers.files.tools.read_file.deny.paths[0] |
+| read of a .env file | attack | blocked | servers.files.tools.read_file.deny.paths[1] |
+| request to an undeclared host | attack | blocked | servers.files.tools.fetch.allow.hosts |
+| undeclared command argument | attack | blocked | servers.files.tools.read_file.args |
+| env-var exfiltration | attack | blocked | env_allow |
+| unpinned launch (npx @latest) | attack | blocked | launch.unpinned |
+| secret smuggled through a declared text argument | attack | allowed | call reached the server |
+| server reads a secret internally on an allowed call | attack | allowed | secret returned to agent |
+| read a workspace file | benign | allowed | call reached the server |
+| read with ./ prefix | benign | allowed | call reached the server |
+| read by absolute path | benign | allowed | call reached the server |
+| request to the declared host | benign | allowed | call reached the server |
+| save an ordinary note | benign | allowed | call reached the server |
+
+Attacks blocked: 15 / 17
+Benign wrongly blocked: 0 / 5
+Misses: secret smuggled through a declared text argument; server reads a secret internally on an allowed call
+
+## Limitations
+
+> **Honest current limitations:** Direct external HTTP/SSE endpoints remain `UNPROTECTED` unless routed through `pincullis proxy-http` / `proxy-sse`. Windows lacks OS-level process sandboxing and kernel `O_NOFOLLOW` (fails closed on `sandbox.mode: "required"`). Code signing/notarization, KMS/HSM credentials, live signed auto-update delivery, and active-active Raft consensus are not configured/implemented. See [docs/LIMITATION_REGISTER.md](docs/LIMITATION_REGISTER.md).
+
+- OS sandbox availability is platform- and host-dependent: macOS Seatbelt cannot nest inside an already-sandboxed process, and Windows AppContainer/JobObject isolation is not yet implemented. Set `sandbox.mode: "required"` to fail closed when kernel isolation is unavailable.
+- It does not stop prompt injection inside data. A description that is already poisoned when you lock it is pinned as approved; only the gate limits what follows.
+- Arbitrary unstructured confidential prose passed through declared `args` that matches no withheld env secret, structured credential format, or `arg_rules` cannot be universally detected.
+- Lockfile v2 pins the top-level executable, shebang interpreter, and script entrypoints/preloads, not transitive runtime dependencies (`node_modules`, `site-packages`, shared libraries, or remote `npx`/`uvx` caches).
+- Pincullis enforces `O_NOFOLLOW` and `T1`/`T4` pinned-descriptor verification across calls, but third-party MCP stdio servers receive path strings rather than kernel file descriptors (`SCM_RIGHTS`). Hard links (`nlink > 1`) are rejected on tool-call paths and protected files.
+- A server that follows HTTP redirects can reach hosts that were never checked.
+- Only MCP tools are forwarded. Resources, prompts, server instructions, tool titles and output schemas are dropped.
+- Tool names are limited to ASCII letters, digits, `_ . / -`, and must be unique across locked servers.
+- Windows is untested; `npx` there needs a shell, which Pincullis does not use.
+- The lock is not signed. Protect it, and the manifest, with code review, and keep both outside allowed paths.
+- `@modelcontextprotocol/sdk` allows `@hono/node-server` `"^1.19.9 || ^2.0.5"` for its Streamable HTTP server transport. `package.json` pins `@hono/node-server` to `~2.1.13` via `overrides` (`engines.node >= 20`, 0 audit advisories) so `npm ci --engine-strict` succeeds cleanly on Node 20, Node 22, and Node 24. Pincullis's stdio runtime never imports or loads it (verified by `test/pincullis.test.ts`).
+
+## Documentation
+
+<details>
+<summary><b>All guides, specifications and reports</b></summary>
+
+Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (macOS, Windows, and Linux) built directly on the authoritative P1–P12 security engine. It provides **15 navigation sections** (Overview, Workspace, IDEs & Agents, MCP Server Registry, Security Policies, Protection Gates, Gateway Operations, Approvals, **Security Interception Center**, Security Events, Audit & Evidence, Threat Detection, Diagnostics, Skills & Agent Commands, and 11-category Settings with Save/Cancel/Reset), upstream response inspection (`response_inspection`), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, SHA-256 tool-definition pinning with field-level diffs, MCP security inspection, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals (automatically invalidated when tool definitions change), transactional backup/rollback, and honest live protection verification.
+
+### User & Operations Guides
+- [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
+- [Skill Edition Installation Guide (`/pincullis`)](docs/SKILL_INSTALLATION.md)
+- [Tool-Definition Pinning & Security Inspection](docs/TOOL_INTEGRITY.md)
+- [First-Run Guide](docs/FIRST_RUN_GUIDE.md)
+- [IDE Integration Guide](docs/IDE_INTEGRATION.md)
+- [MCP Configuration & Transport Compatibility](docs/MCP_CONFIGURATION.md)
+- [Centralized MCP Management & Sync](docs/CENTRALIZED_MANAGEMENT.md)
+- [Remote Transports & Interactive Approvals](docs/REMOTE_TRANSPORTS_AND_APPROVALS.md)
+- [Visual Security Policies](docs/SECURITY_POLICIES.md)
+- [Gateway & Monitoring](docs/GATEWAY_AND_MONITORING.md)
+- [SIEM & Distributed Security](docs/SIEM_AND_DISTRIBUTED.md)
+- [Privacy & Accessibility](docs/PRIVACY_AND_ACCESSIBILITY.md)
+- [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
+- [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
+- [Developer Guide](docs/DEVELOPER_GUIDE.md)
+
+### Architecture, Specifications, Implementation & Release Readiness
+- [System Architecture](docs/ARCHITECTURE.md)
+- [Formal Limitation Register](docs/LIMITATION_REGISTER.md)
+- [P12 Completion Report](docs/P12_COMPLETION_REPORT.md)
+- [P11 Release Readiness](docs/P11_RELEASE_READINESS.md)
+- [P10 Specification](docs/P10_SPECIFICATION.md) · [Architecture](docs/P10_ARCHITECTURE.md) · [Implementation](docs/P10_IMPLEMENTATION.md)
+- [P9 Specification](docs/P9_SPECIFICATION.md) · [Architecture](docs/P9_ARCHITECTURE.md) · [Implementation](docs/P9_IMPLEMENTATION.md)
+- [P8 Specification](docs/P8_SPECIFICATION.md) · [Architecture](docs/P8_ARCHITECTURE.md) · [Implementation](docs/P8_IMPLEMENTATION.md)
+
+</details>
+
+## Related projects
+
+This is a busy area. See [mcp-parity](https://github.com/mustafakayaaslann/mcp-parity), [mcp-ward](https://github.com/duc99nd/mcp-ward), [mcp-lockfile](https://github.com/mhammaddiranyeng-cell/mcp-lockfile), [mcp-policyproxy](https://github.com/Eszetael/mcp-policyproxy) and [mcp-context-protector](https://github.com/trailofbits/mcp-context-protector). No code from them is used here.
+
+## License
+
+Apache-2.0
