@@ -1,13 +1,46 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, session, Tray } from "electron";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DesktopIpcDispatcher, IpcDispatchError } from "./ipc-dispatcher.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(__dirname, "..", "ui", "index.html");
-const trustedIndexUrl = pathToFileURL(indexPath).href;
+
+function normalizeLocalFilePath(filePath) {
+  let resolved = resolve(filePath);
+  const idx = resolved.toLowerCase().indexOf(".asar");
+  try {
+    if (idx !== -1 && (resolved[idx + 5] === "/" || resolved[idx + 5] === "\\")) {
+      // Canonicalize the real .asar archive on disk (expands Windows 8.3 short paths like RUNNER~1
+      // and macOS /var -> /private/var) while preserving the internal archive subpath.
+      const archivePart = resolved.slice(0, idx + 5);
+      const innerPart = resolved.slice(idx + 5);
+      const realArchive = typeof realpathSync.native === "function" ? realpathSync.native(archivePart) : realpathSync(archivePart);
+      resolved = realArchive + innerPart;
+    } else if (typeof realpathSync.native === "function") {
+      resolved = realpathSync.native(resolved);
+    } else {
+      resolved = realpathSync(resolved);
+    }
+  } catch {
+    // Keep resolved path if filesystem realpath cannot inspect it.
+  }
+  return process.platform === "win32" ? resolved.replace(/\//g, "\\").toLowerCase() : resolved;
+}
+
+const trustedIndexPath = normalizeLocalFilePath(indexPath);
+
+function isTrustedIndexUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("file://")) return false;
+  const clean = rawUrl.split("#")[0].split("?")[0];
+  try {
+    return normalizeLocalFilePath(fileURLToPath(clean)) === trustedIndexPath;
+  } catch {
+    return false;
+  }
+}
 
 function getArgValue(prefix) {
   const match = process.argv.find((a) => a.startsWith(prefix));
@@ -108,16 +141,19 @@ async function reinitBackend() {
 }
 
 function assertTrustedIpcSender(event) {
-  const frameUrl = typeof event?.senderFrame?.url === "string" ? event.senderFrame.url.split("#")[0] : "";
+  const frameUrl = typeof event?.senderFrame?.url === "string" ? event.senderFrame.url : "";
   const isMain = Boolean(
     mainWindow &&
       !mainWindow.isDestroyed() &&
       event?.sender === mainWindow.webContents &&
       event?.senderFrame === event.sender.mainFrame &&
-      frameUrl === trustedIndexUrl,
+      isTrustedIndexUrl(frameUrl),
   );
   if (!isMain) {
-    throw new IpcDispatchError("UNAUTHORIZED_IPC_SENDER", "IPC request rejected: untrusted sender frame");
+    throw new IpcDispatchError(
+      "UNAUTHORIZED_IPC_SENDER",
+      `IPC request rejected: untrusted sender frame`,
+    );
   }
 }
 
@@ -187,12 +223,12 @@ function createWindow({ hidden = false } = {}) {
   // Block unexpected navigations, redirects, webviews, and popup windows.
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, url) => {
-    if (url.split("#")[0] !== trustedIndexUrl) {
+    if (!isTrustedIndexUrl(url)) {
       event.preventDefault();
     }
   });
   win.webContents.on("will-redirect", (event, url) => {
-    if (url.split("#")[0] !== trustedIndexUrl) {
+    if (!isTrustedIndexUrl(url)) {
       event.preventDefault();
     }
   });
@@ -452,8 +488,10 @@ async function runSmokeTest() {
     // Load hidden real BrowserWindow and audit IPC + all 14 nav sections + continuous typing DOM regression.
     await createWindow({ hidden: true });
     report.uiLoaded = true;
-    mainWindow.webContents.on("console-message", (_event, level, message) => {
-      if (level >= 3) rendererConsoleErrors.push(message);
+    mainWindow.webContents.on("console-message", (details) => {
+      if (details?.level === "error" || details?.level === 3) {
+        rendererConsoleErrors.push(String(details?.message ?? ""));
+      }
     });
 
     const probe = await mainWindow.webContents.executeJavaScript(
