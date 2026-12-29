@@ -551,7 +551,7 @@ audit chains, isolates P10 observability errors on denial paths, adds
 (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node `20`, `22`, `24`).
 See [docs/P11_RELEASE_READINESS.md](docs/P11_RELEASE_READINESS.md).
 
-**CI matrix note:** Ubuntu and Windows jobs run across Node 20/22/24; macOS runs Node 20/22/24 sequentially inside a single `macos-latest` job (only 1 arm64 VM) to minimize GitHub-hosted macOS queue contention.
+**CI matrix note:** Ubuntu and Windows jobs run across Node 20/22/24; macOS CI runs Node 20/22/24 sequentially inside a single `macos-15-intel` job (avoiding GitHub's congested `arm64` runner pool). The macOS installer job also runs on `macos-15-intel`, still builds **both** `arm64` and `x64` `.dmg`/`.zip` artifacts, and smoke-tests the native `x86_64` `.dmg` (`arm64` `.dmg` is smoke-tested directly on Apple Silicon macOS). Note: GitHub plans to retire `macos-15-intel` in late 2027, so migrate back to `macos-latest` when `arm64` runner capacity stabilizes.
 
 **Release governance:** Pre-release `v0.1.0` distributes unsigned desktop
 installers for validation; signed production releases require external signing

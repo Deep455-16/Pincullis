@@ -31,7 +31,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - os: macos-15-intel
+            artifact_suffix: macos-latest
+          - os: windows-latest
+            artifact_suffix: windows-latest
+          - os: ubuntu-latest
+            artifact_suffix: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -93,16 +99,21 @@ jobs:
       - name: Verify built installer artifacts and generate SHA256SUMS.txt
         run: node desktop/scripts/verify-installer.mjs desktop/release
 
-      - name: Real installation, zero-terminal launch & uninstall test (macOS arm64 DMG)
+      - name: Real installation, zero-terminal launch & uninstall test (macOS native DMG)
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          DMG=$(ls desktop/release/*arm64.dmg | head -n 1)
+          HOST_ARCH="$(uname -m)"
+          if [ "$HOST_ARCH" = "arm64" ]; then
+            DMG=$(ls desktop/release/*arm64.dmg | head -n 1)
+          else
+            DMG=$(ls desktop/release/*.dmg | grep -v 'arm64' | head -n 1)
+          fi
           MOUNT_DIR="$(mktemp -d /tmp/pincullis-dmg.XXXXXX)"
           INSTALL_DIR="$(mktemp -d /tmp/pincullis-install.XXXXXX)"
           STATE_DIR="$(mktemp -d /tmp/pincullis-smoke-state.XXXXXX)"
-          REPORT="$(pwd)/desktop/release/smoke-report-macos-arm64.json"
+          REPORT="$(pwd)/desktop/release/smoke-report-macos-${HOST_ARCH}.json"
           cleanup() {
             hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
             rm -rf "$MOUNT_DIR" "$INSTALL_DIR" "$STATE_DIR"
@@ -271,7 +282,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pincullis-desktop-${{ matrix.os }}
+          name: pincullis-desktop-${{ matrix.artifact_suffix }}
           path: |
             desktop/release/*.dmg
             desktop/release/*.zip
