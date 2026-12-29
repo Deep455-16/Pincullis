@@ -67,6 +67,23 @@ if (errors.length === 0) {
   if (!preloadSrc.includes("pincullis:status")) errors.push("preload.cjs must expose pincullis:status");
   if (!preloadSrc.includes("pincullis:reinitialize")) errors.push("preload.cjs must expose pincullis:reinitialize");
 
+  for (const req of [
+    "assertTrustedIpcSender",
+    "setPermissionRequestHandler",
+    "setPermissionCheckHandler",
+    "will-attach-webview",
+    "will-redirect",
+    "allowRunningInsecureContent: false",
+    "webviewTag: false",
+    "navigateOnDragDrop: false",
+  ]) {
+    if (!mainSrc.includes(req)) errors.push(`Electron main.mjs missing security invariant: ${req}`);
+  }
+
+  const htmlSrc = readFileSync(resolve(desktopRoot, "ui/index.html"), "utf8");
+  if (!htmlSrc.includes("Content-Security-Policy")) errors.push("desktop/ui/index.html must include a strict Content-Security-Policy meta tag");
+  if (htmlSrc.includes("'unsafe-inline'")) errors.push("desktop/ui/index.html CSP must not allow 'unsafe-inline'");
+
   const typesSrc = readFileSync(resolve(repoRoot, "src/p12/types.ts"), "utf8");
   const typesMatch = typesSrc.match(/export const ALLOWED_DESKTOP_METHODS = \[([\s\S]*?)\] as const;/);
   const preloadMatch = preloadSrc.match(/const ALLOWED_METHODS = new Set\(\[([\s\S]*?)\]\);/);

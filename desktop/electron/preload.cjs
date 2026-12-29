@@ -65,6 +65,7 @@ const ALLOWED_METHODS = new Set([
   "checkVersionCompatibility",
   "getInterceptionCenter",
   "resetSettingsToDefaults",
+  "reconcileRegistry",
 ]);
 
 contextBridge.exposeInMainWorld("pincullisApi", {

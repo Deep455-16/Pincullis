@@ -2,8 +2,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { readLock } from "../lock.js";
+import { loadManifest } from "../manifest.js";
+import { toolHash, type ToolDef } from "../pin.js";
 import { detectCapabilities } from "../platform.js";
 import { BACKUP_DIR_NAME, PINCULLIS_VERSION, type ProtectResult, type UnprotectResult } from "../protect.js";
+import { safeReadFileNoFollow } from "../safefs.js";
 import { AgentAdapterRegistry, type RawDiscoveredServerEntry } from "./adapters.js";
 import { GatewaySupervisor, isNodeVersionCompatible } from "./gateway.js";
 import {
@@ -24,7 +28,7 @@ import {
 import { SiemExporter, type SiemStatusSnapshot } from "./siem.js";
 import { assessBypassPosture, isolateCredentialsFromConfig, SecretVaultStore, type BypassPostureReport } from "./bypass-mitigation.js";
 import { ApprovalBroker, type ApprovalRecord, type ApprovalRequestInput, type ApprovalDecisionOutcome } from "./approvals.js";
-import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
+import { CentralMcpRegistry, type ConflictResolution, type ReconcileRegistryResult, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
 import {
   buildThreatDetectionSummary,
   evaluateProtectionGates,
@@ -98,6 +102,72 @@ export function defaultDesktopStateDir(home: string = homedir()): string {
   if (process.platform === "darwin") return join(home, "Library", "Application Support", "Pincullis");
   if (process.platform === "win32" && process.env.APPDATA) return join(process.env.APPDATA, "Pincullis");
   return join(home, ".config", "pincullis");
+}
+
+function discoveredToolToToolDef(t: DiscoveredToolInfo): ToolDef {
+  return {
+    name: t.name,
+    description: t.description,
+    inputSchema: t.inputSchema ?? { required: t.requiredArgs, keys: t.inputSchemaKeys },
+    ...(t.annotations !== undefined ? { annotations: t.annotations } : {}),
+  };
+}
+
+function toolDefToDiscoveredTool(t: ToolDef): DiscoveredToolInfo {
+  const schema = t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
+    ? (t.inputSchema as Record<string, unknown>)
+    : undefined;
+  const props = schema && schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+    ? Object.keys(schema.properties as Record<string, unknown>)
+    : [];
+  const required = schema && Array.isArray(schema.required)
+    ? schema.required.filter((x): x is string => typeof x === "string")
+    : [];
+  const annotations = t.annotations && typeof t.annotations === "object" && !Array.isArray(t.annotations)
+    ? (t.annotations as Record<string, unknown>)
+    : undefined;
+  const desc = typeof t.description === "string" ? t.description : "";
+  const combined = `${t.name} ${desc}`.toLowerCase();
+  const riskHint: DiscoveredToolInfo["riskHint"] =
+    /(delete|remove|drop|truncate|destroy|purge|rmdir|unlink|force.?push|reset.?hard)/.test(combined) ? "destructive"
+    : /(exec|spawn|shell|command|terminal|run.?script|bash|powershell|eval)/.test(combined) ? "exec"
+    : /(fetch|http|request|curl|browse|navigate|scrape|download|upload|url)/.test(combined) ? "network"
+    : /(write|edit|append|create|update|insert|patch|move|copy|rename|commit|push|merge|post|put|set)/.test(combined) ? "write"
+    : /(read|get|list|search|find|query|select|show|info|describe|inspect|tree|view|stat|cat)/.test(combined) ? "read"
+    : "unknown";
+  return {
+    name: t.name,
+    description: desc,
+    inputSchemaKeys: props,
+    requiredArgs: required,
+    riskHint,
+    ...(schema ? { inputSchema: schema } : {}),
+    ...(annotations !== undefined ? { annotations } : {}),
+  };
+}
+
+function loadToolsFromLock(manifestPath: string | undefined, serverNameHint?: string): DiscoveredToolInfo[] {
+  if (!manifestPath || !existsSync(manifestPath)) return [];
+  try {
+    const manifest = loadManifest(manifestPath);
+    const lock = readLock(manifest);
+    const srvKey = serverNameHint && Object.hasOwn(lock.servers, serverNameHint)
+      ? serverNameHint
+      : Object.keys(lock.servers)[0];
+    if (!srvKey || !lock.servers[srvKey]) return [];
+    const out: DiscoveredToolInfo[] = [];
+    for (const locked of Object.values(lock.servers[srvKey].tools)) {
+      try {
+        const def = JSON.parse(locked.definition) as ToolDef;
+        if (def && typeof def.name === "string") out.push(toolDefToDiscoveredTool(def));
+      } catch {
+        // Ignore malformed locked tool definition.
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function parseOrThrow<T>(schema: z.ZodType<T>, input: unknown, rule: string): T {
@@ -210,7 +280,13 @@ export class PincullisDesktopBackend {
   ): McpServerRecord {
     const id = buildServerId(raw.agentId, raw.configPath, raw.name);
     const transportAdapter = this.transports.get(raw.transport);
-    const tools = toolsOverride ?? this.state.manualServers.find((m) => m.id === id)?.tools ?? [];
+    const verifiedTools = this.state.lastVerifiedToolsByServer?.[id];
+    const manualTools = this.state.manualServers.find((m) => m.id === id)?.tools;
+    const tools =
+      toolsOverride ??
+      (verifiedTools && verifiedTools.length > 0 ? verifiedTools : undefined) ??
+      (manualTools && manualTools.length > 0 ? manualTools : undefined) ??
+      loadToolsFromLock(raw.manifestPath, raw.manifestServer ?? raw.name);
     const category = inferMcpCategory({
       name: raw.name,
       command: raw.upstreamCommand ?? raw.command,
@@ -465,6 +541,8 @@ export class PincullisDesktopBackend {
     this.lastAgents = agents;
     this.lastServers = allServerRecords;
     this.state.lastDiscoveryAt = new Date().toISOString();
+    // Non-destructively register discovered IDE configurations as drift-detection baselines.
+    this.registry.reconcileDiscovered(allServerRecords);
     this.persistState();
 
     return { agents, servers: allServerRecords };
@@ -751,8 +829,84 @@ export class PincullisDesktopBackend {
         live: input.live,
         timeoutMs: input.timeoutMs,
       });
-      this.state.lastVerificationByServer[s.id] = ver;
-      results.push(ver);
+
+      // Persist live-enumerated tool definitions & reconcile SHA-256 tool pins fail-closed.
+      if (ver.liveChecked && ver.liveTools && ver.liveTools.length > 0) {
+        const liveToolDefs = ver.liveTools as ToolDef[];
+        this.state.lastVerifiedToolsByServer = this.state.lastVerifiedToolsByServer ?? {};
+        this.state.lastVerifiedToolsByServer[s.id] = liveToolDefs.map(toolDefToDiscoveredTool);
+        const identity = {
+          serverId: s.id,
+          serverName: s.name,
+          transport: s.transport,
+          command: s.upstreamCommand ?? s.command,
+          args: s.upstreamArgs ?? s.args,
+          endpoint: s.endpoint,
+        };
+        let pinReport = this.toolIntegrity.compareToolDefinitions(identity, liveToolDefs);
+        if (!pinReport.storeIntegrityOk) {
+          ver.status = "UNPROTECTED";
+          ver.reason = pinReport.storeError ?? "tool-pins.json integrity check failed";
+          ver.checks.push({
+            id: "lock-valid",
+            label: "Desktop tool-pin store integrity",
+            status: "fail",
+            detail: ver.reason,
+            rule: "tool-integrity.store-tampered",
+          });
+        } else if (pinReport.summary.modified > 0) {
+          for (const entry of pinReport.tools) {
+            if (entry.status === "MODIFIED" || entry.status === "REQUIRES_REAPPROVAL") {
+              this.approvals.invalidateForTool(s.name, entry.toolName, "Tool definition modified during live verification; previous approval invalidated");
+            }
+          }
+          ver.status = "UNPROTECTED";
+          ver.reason = `${pinReport.summary.modified} tool definition(s) differ from approved Desktop SHA-256 pins`;
+          ver.checks.push({
+            id: "lock-valid",
+            label: "Desktop tool-pin integrity",
+            status: "fail",
+            detail: ver.reason,
+            rule: "tool-integrity.modified",
+          });
+        } else if (ver.status === "PROTECTED" && raw.manifestPath && existsSync(raw.manifestPath)) {
+          // Bootstrap initial Desktop SHA-256 pins ONLY for NEW tools already verified against
+          // the user-approved pincullis.lock.json hash (never auto-approve MODIFIED tools).
+          try {
+            const manifest = loadManifest(raw.manifestPath);
+            const lock = readLock(manifest);
+            const mName = raw.manifestServer && Object.hasOwn(lock.servers, raw.manifestServer)
+              ? raw.manifestServer
+              : Object.hasOwn(lock.servers, s.name)
+                ? s.name
+                : Object.keys(lock.servers)[0];
+            const lockedTools = mName ? lock.servers[mName]?.tools ?? {} : {};
+            for (const entry of pinReport.tools) {
+              if (entry.status !== "NEW") continue;
+              const liveTool = liveToolDefs.find((t) => t.name === entry.toolName);
+              const locked = Object.hasOwn(lockedTools, entry.toolName) ? lockedTools[entry.toolName] : undefined;
+              if (liveTool && locked && toolHash(liveTool) === locked.hash) {
+                this.toolIntegrity.approveToolDefinition({
+                  identity,
+                  tool: liveTool,
+                  policyVersion: "1",
+                  approvedBy: "verified-lockfile",
+                  confirmed: true,
+                });
+              }
+            }
+            pinReport = this.toolIntegrity.compareToolDefinitions(identity, liveToolDefs);
+          } catch {
+            // Keep existing status if lockfile cannot be re-read for pin bootstrapping.
+          }
+        }
+      }
+
+      // Omit bulky liveTools array from persisted verification summary (stored in lastVerifiedToolsByServer).
+      const { liveTools: _omitLiveTools, ...summaryVer } = ver;
+      void _omitLiveTools;
+      this.state.lastVerificationByServer[s.id] = summaryVer;
+      results.push(summaryVer);
     }
     this.persistState();
     await this.discoverAgents();
@@ -832,6 +986,15 @@ export class PincullisDesktopBackend {
   getRegistry(): RegistrySnapshot {
     this.registry.detectExternalChanges();
     return this.registry.getSnapshot();
+  }
+
+  async reconcileRegistry(): Promise<ReconcileRegistryResult> {
+    if (this.lastServers.length === 0) {
+      await this.discoverAgents();
+    }
+    const res = this.registry.reconcileDiscovered(this.lastServers);
+    this.registry.detectExternalChanges();
+    return { ...res, snapshot: this.registry.getSnapshot() };
   }
 
   assignServerToAgent(rawInput: unknown): RegistryIntegration {
@@ -933,6 +1096,7 @@ export class PincullisDesktopBackend {
       approvalId: z.string().min(1),
       decision: z.enum(["approve", "deny"]),
       expectedRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+      expectedToolDefinitionHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       note: z.string().max(256).optional(),
     });
     const input = parseOrThrow(schema, rawInput, "approvals.decide.invalid");
@@ -945,7 +1109,10 @@ export class PincullisDesktopBackend {
 
   async assessBypassPosture(): Promise<BypassPostureReport> {
     if (this.lastServers.length === 0) await this.discoverAgents();
-    return assessBypassPosture(this.lastServers);
+    return assessBypassPosture(this.lastServers, {
+      registry: this.registry.getSnapshot(),
+      checkRunningProcesses: true,
+    });
   }
 
   isolateServerCredentials(rawInput: unknown): { refId: string; isolatedKeys: string[]; vaultPath: string } {
@@ -975,6 +1142,19 @@ export class PincullisDesktopBackend {
   async evaluateProtectionGates(): Promise<ProtectionGateOverview> {
     if (this.lastAgents.length === 0) await this.discoverAgents();
     const bypass = await this.assessBypassPosture();
+    const toolReports = this.lastServers.map((server) =>
+      this.toolIntegrity.compareToolDefinitions(
+        {
+          serverId: server.id,
+          serverName: server.name,
+          transport: server.transport,
+          command: server.upstreamCommand ?? server.command,
+          args: server.upstreamArgs ?? server.args,
+          endpoint: server.endpoint,
+        },
+        server.tools.map(discoveredToolToToolDef),
+      ),
+    );
     return evaluateProtectionGates({
       backendReady: true,
       ipcReady: true,
@@ -987,6 +1167,7 @@ export class PincullisDesktopBackend {
       gateway: this.getGatewayStatus(),
       audit: this.getAuditStatus(),
       bypass,
+      toolReports,
     });
   }
 
@@ -1102,7 +1283,7 @@ export class PincullisDesktopBackend {
             invalid++;
             continue;
           }
-          const raw = await import("node:fs").then((fs) => fs.readFileSync(s.manifestPath!, "utf8"));
+          const raw = safeReadFileNoFollow(s.manifestPath!, { allowDarwinSystemRoots: true, maxBytes: 2 * 1024 * 1024 });
           if (validatePolicyYaml(raw).valid) valid++;
           else invalid++;
         } catch {
@@ -1116,8 +1297,13 @@ export class PincullisDesktopBackend {
       };
     }
     if (input.action === "reconcile-registry") {
-      const changes = this.detectExternalChanges();
-      return { action: input.action, ok: true, detail: `Checked central registry for external edits (${changes.length} conflict(s)/drift detected)` };
+      const rec = await this.reconcileRegistry();
+      const drifted = rec.snapshot.integrations.filter((i) => i.externalChangeDetected || i.syncStatus === "conflict").length;
+      return {
+        action: input.action,
+        ok: true,
+        detail: `Reconciled registry (+${rec.importedServers} server(s), +${rec.importedIntegrations} baseline(s)); ${rec.totalIntegrations} tracked, ${drifted} conflict(s)/drift detected`,
+      };
     }
     const ver = await this.verifyProtection({ live: false });
     return { action: input.action, ok: true, detail: `Re-verified ${ver.length} integration(s) (no policies weakened)` };
@@ -1161,7 +1347,7 @@ export class PincullisDesktopBackend {
         args: server.upstreamArgs ?? server.args,
         endpoint: server.endpoint,
       },
-      server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+      server.tools.map(discoveredToolToToolDef),
     );
     return inspectMcpServerSecurity(server, pinReport);
   }
@@ -1179,7 +1365,7 @@ export class PincullisDesktopBackend {
         args: server.upstreamArgs ?? server.args,
         endpoint: server.endpoint,
       },
-      server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+      server.tools.map(discoveredToolToToolDef),
     );
     // Invalidate any pending approvals bound to a tool whose definition changed.
     for (const entry of report.tools) {
@@ -1212,7 +1398,7 @@ export class PincullisDesktopBackend {
         args: server.upstreamArgs ?? server.args,
         endpoint: server.endpoint,
       },
-      tool: { name: tool.name, description: tool.description, inputSchema: { required: tool.requiredArgs, keys: tool.inputSchemaKeys } },
+      tool: discoveredToolToToolDef(tool),
       policyVersion: input.policyVersion,
       approvedBy: "desktop-user",
       confirmed: input.confirmed,
@@ -1288,7 +1474,7 @@ export class PincullisDesktopBackend {
           args: server.upstreamArgs ?? server.args,
           endpoint: server.endpoint,
         },
-        server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+        server.tools.map(discoveredToolToToolDef),
       );
       for (const entry of report.tools) {
         if (entry.status === "MODIFIED" || entry.status === "REQUIRES_REAPPROVAL") {
@@ -1503,6 +1689,8 @@ export class PincullisDesktopBackend {
         return this.getInterceptionCenter();
       case "resetSettingsToDefaults":
         return this.resetSettingsToDefaults(params);
+      case "reconcileRegistry":
+        return this.reconcileRegistry();
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }

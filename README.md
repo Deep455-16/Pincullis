@@ -83,6 +83,7 @@ Install the **Desktop Edition** installer above, open **Skills & Agent Commands*
 
 - **Release page:** [v0.1.0 Pre-Release](https://github.com/Deep455-16/Pincullis/releases/tag/v0.1.0)
 - **Integrity checksums:** [SHA256SUMS.txt](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/SHA256SUMS.txt)
+- **Desktop security audit & vulnerability register:** [docs/DESKTOP_SECURITY_AUDIT.md](docs/DESKTOP_SECURITY_AUDIT.md) (Electron `45.8.2`, strict CSP without `'unsafe-inline'`, trusted IPC sender checks, canonical registry drift detection, full-fidelity SHA-256 tool pinning, and honest residual risks).
 
 > **Signing notice:** `v0.1.0` pre-release installers are currently **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added. See [docs/DESKTOP_INSTALLATION.md](docs/DESKTOP_INSTALLATION.md) for installation, uninstall, and signing details.
 

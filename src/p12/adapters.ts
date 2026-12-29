@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { safeJsonParse, sha256Hex } from "../p9/types.js";
 import { protect, unprotect, type ProtectResult, type UnprotectResult } from "../protect.js";
+import { safeReadFileNoFollow, SafeFsError } from "../safefs.js";
 import { parsePincullisWrapper, redactArgs, redactUrl, staticUnpinnedReason } from "../scan.js";
 import type {
   AgentId,
@@ -172,17 +173,17 @@ function readJsonAgentServers(adapter: AgentAdapter, configPath: string): ReadSe
 
   let raw: string;
   try {
-    raw = readFileSync(resolved, "utf8");
+    raw = safeReadFileNoFollow(resolved, { allowDarwinSystemRoots: true, maxBytes: 5 * 1024 * 1024 });
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
+    const code = e instanceof SafeFsError ? e.rule : ((e as NodeJS.ErrnoException)?.code ?? "UNKNOWN");
     return {
       config: {
         path: resolved,
         exists: true,
         readable: false,
-        parseError: `cannot read config file (${code}): ${e instanceof Error ? e.message : String(e)}`,
+        parseError: `cannot read config file safely (${code}): ${e instanceof Error ? e.message : String(e)}`,
         serverCount: 0,
-        warnings: [`permission or I/O error reading ${resolved}`],
+        warnings: [`security, permission, or I/O error reading ${resolved}`],
         configFormat: adapter.configFormat,
       },
       servers: [],

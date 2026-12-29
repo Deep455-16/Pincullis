@@ -428,16 +428,64 @@ export async function executeSkillIntent(
     };
   }
 
+  if (/(reconcile|sync-baselines|import-baselines)/.test(lower)) {
+    const res = await backend.reconcileRegistry();
+    return {
+      command: rawCommand,
+      intent: "reconcile-registry",
+      ok: true,
+      requiresConfirmation: false,
+      summary: `Reconciled central registry: +${res.importedServers} server(s), +${res.importedIntegrations} integration baseline(s) (${res.totalIntegrations} total tracked).`,
+      data: res,
+      warnings,
+      executedVia: "shared-pincullis-backend",
+    };
+  }
+
+  if (/(threat|risk|vulnerab|posture)/.test(lower)) {
+    const [overview, gates, threatSummary, bypass, servers] = await Promise.all([
+      backend.getOverview(),
+      backend.evaluateProtectionGates(),
+      backend.getThreatDetectionSummary(),
+      backend.assessBypassPosture(),
+      backend.listMcpServers(),
+    ]);
+    const inspections = [];
+    for (const srv of servers) {
+      inspections.push(await backend.inspectServerSecurity({ serverId: srv.id }));
+    }
+    const totalFindings = inspections.reduce((sum, i) => sum + i.counts.total, 0);
+    return {
+      command: rawCommand,
+      intent: "threats",
+      ok: true,
+      requiresConfirmation: false,
+      summary: `Posture=${gates.globalState} | Bypass=${bypass.scoreLabel} (${bypass.findings.length} finding(s)) | ServerFindings=${totalFindings} | BlockedCalls=${threatSummary.blockedCalls} | Drift=${threatSummary.configDriftCount}`,
+      data: { overview, globalState: gates.globalState, threatSummary, bypass, inspections },
+      warnings: [
+        ...bypass.residualRisks,
+        "Heuristic and static checks cannot guarantee universal prompt-injection prevention (LIM-16).",
+      ],
+      executedVia: "shared-pincullis-backend",
+    };
+  }
+
   if (/(drift|external|changes)/.test(lower)) {
+    const reg = backend.getRegistry();
     const changes = backend.detectExternalChanges();
+    const baselineCount = reg.integrations.filter((i) => Boolean(i.lastAppliedCanonicalHash || i.lastAppliedConfigHash)).length;
+    const driftedCount = changes.filter((i) => i.externalChangeDetected || i.syncStatus === "conflict" || i.syncStatus === "drifted").length;
+    const driftWarnings = baselineCount === 0
+      ? ["No registered integration baselines exist yet; run /pincullis reconcile first so drift checks are meaningful."]
+      : [];
     return {
       command: rawCommand,
       intent: "check-drift",
       ok: true,
       requiresConfirmation: false,
-      summary: `External configuration check complete: ${changes.length} integration(s) with drift or conflict.`,
-      data: { changes },
-      warnings,
+      summary: `External configuration check complete: ${driftedCount} of ${baselineCount} baselined integration(s) with drift or conflict.`,
+      data: { baselineCount, driftedCount, changes },
+      warnings: driftWarnings,
       executedVia: "shared-pincullis-backend",
     };
   }
@@ -472,12 +520,14 @@ export async function executeSkillIntent(
 
   if (/(diag|health)/.test(lower)) {
     const report = await backend.runDiagnostics();
+    const notApp = report.subsystems.filter((s) => s.status === "not-applicable").length;
+    const unsup = report.subsystems.filter((s) => s.status === "unsupported").length;
     return {
       command: rawCommand,
       intent: "diagnostics",
-      ok: report.overallStatus === "healthy",
+      ok: report.overallStatus !== "critical",
       requiresConfirmation: false,
-      summary: `Diagnostics: overall=${report.overallStatus} (${report.subsystems.length} subsystems checked).`,
+      summary: `Diagnostics: overall=${report.overallStatus} (${report.subsystems.length} subsystems checked; not-applicable=${notApp}, unsupported=${unsup}).`,
       data: report,
       warnings: [],
       executedVia: "shared-pincullis-backend",
@@ -528,7 +578,7 @@ export async function executeSkillIntent(
     intent: "unknown",
     ok: false,
     requiresConfirmation: false,
-    summary: `Unrecognized /pincullis command "${cleaned}". Try: status, discover ides, servers, inspect <server>, verify, drift, approvals, events, diagnostics, pins.`,
+    summary: `Unrecognized /pincullis command "${cleaned}". Try: status, discover ides, servers, inspect <server>, verify, drift, reconcile, threats, approvals, events, diagnostics, pins.`,
     warnings: [],
     executedVia: "shared-pincullis-backend",
   };

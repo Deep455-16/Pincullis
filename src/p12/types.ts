@@ -99,6 +99,8 @@ export interface DiscoveredToolInfo {
   inputSchemaKeys: string[];
   requiredArgs: string[];
   riskHint: "read" | "write" | "destructive" | "network" | "exec" | "unknown";
+  inputSchema?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 }
 
 export interface DiscoveredConfigFile {
@@ -255,6 +257,7 @@ export interface VerificationResult {
   liveChecked: boolean;
   checks: VerificationCheck[];
   notChecked: string[];
+  liveTools?: Array<{ name: string; description?: string; inputSchema?: unknown; annotations?: unknown }>;
 }
 
 export interface DesktopSecurityEvent {
@@ -482,6 +485,7 @@ export interface DesktopState {
   customAgents: CustomAgentDefinition[];
   manualServers: StoredMcpServerEntry[];
   lastVerificationByServer: Record<string, VerificationResult>;
+  lastVerifiedToolsByServer?: Record<string, DiscoveredToolInfo[]>;
   lastDiscoveryAt?: string;
   emergencyShutdown?: boolean;
   emergencyReason?: string;
@@ -573,6 +577,8 @@ export const generatePolicyInputSchema = z.strictObject({
         inputSchemaKeys: z.array(safeString(128)).max(64).default([]),
         requiredArgs: z.array(safeString(128)).max(64).default([]),
         riskHint: z.enum(["read", "write", "destructive", "network", "exec", "unknown"]).default("unknown"),
+        inputSchema: z.record(z.string(), z.unknown()).optional(),
+        annotations: z.record(z.string(), z.unknown()).optional(),
       }),
     )
     .max(256)
@@ -740,6 +746,7 @@ export const ALLOWED_DESKTOP_METHODS = [
   "checkVersionCompatibility",
   "getInterceptionCenter",
   "resetSettingsToDefaults",
+  "reconcileRegistry",
 ] as const;
 
 export type DesktopRpcMethod = (typeof ALLOWED_DESKTOP_METHODS)[number];

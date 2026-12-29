@@ -35,7 +35,8 @@ describe("Pincullis Skill Edition (/pincullis) & Shared Backend Parity", () => {
     expect(ALLOWED_DESKTOP_METHODS).toContain("checkVersionCompatibility");
     expect(ALLOWED_DESKTOP_METHODS).toContain("getInterceptionCenter");
     expect(ALLOWED_DESKTOP_METHODS).toContain("resetSettingsToDefaults");
-    expect(ALLOWED_DESKTOP_METHODS).toHaveLength(64);
+    expect(ALLOWED_DESKTOP_METHODS).toContain("reconcileRegistry");
+    expect(ALLOWED_DESKTOP_METHODS).toHaveLength(65);
   });
 
   it("installs, verifies SHA-256, backs up on reinstall, and removes /pincullis skill safely", () => {

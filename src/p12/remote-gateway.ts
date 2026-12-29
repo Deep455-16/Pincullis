@@ -13,6 +13,19 @@ import { inspectUpstreamResponse } from "./response-inspector.js";
 import { DesktopBackendError } from "./types.js";
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_REMOTE_SESSIONS = 256;
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function isAllowedLoopbackOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  if (origin === "null") return false;
+  try {
+    const u = new URL(origin);
+    return (u.protocol === "http:" || u.protocol === "https:") && isLoopbackHost(u.hostname);
+  } catch {
+    return false;
+  }
+}
 
 function tokensMatch(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, "utf8");
@@ -345,6 +358,13 @@ export class StreamableHttpMcpGateway {
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
 
+        if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ error: "FORBIDDEN_ORIGIN" }));
+          return;
+        }
+
         if (req.method === "GET" && url.pathname === "/healthz") {
           res.statusCode = 200;
           res.setHeader("Content-Type", "application/json");
@@ -369,8 +389,24 @@ export class StreamableHttpMcpGateway {
         }
 
         if (req.method === "POST" && url.pathname === "/mcp") {
-          let sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
-          if (!sid) sid = randomBytes(16).toString("hex");
+          const headerSid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].trim() : "";
+          let sid = headerSid;
+          if (sid) {
+            if (!SESSION_ID_RE.test(sid)) {
+              res.statusCode = 400;
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ error: "INVALID_SESSION_ID" }));
+              return;
+            }
+          } else {
+            sid = randomBytes(16).toString("hex");
+          }
+          if (!this.sessions.has(sid) && this.sessions.size >= MAX_REMOTE_SESSIONS) {
+            res.statusCode = 429;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ error: "TOO_MANY_SESSIONS" }));
+            return;
+          }
           this.sessions.add(sid);
           const body = (await readJsonBody(req)) as JsonRpcRequest;
           const reply = await this.gate.handleJsonRpc(body, sid);
@@ -436,6 +472,13 @@ export class LegacySseMcpGateway {
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
 
+        if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ error: "FORBIDDEN_ORIGIN" }));
+          return;
+        }
+
         if (req.method === "GET" && url.pathname === "/healthz") {
           res.statusCode = 200;
           res.setHeader("Content-Type", "application/json");
@@ -452,6 +495,12 @@ export class LegacySseMcpGateway {
         }
 
         if (req.method === "GET" && url.pathname === "/sse") {
+          if (this.sessions.size >= MAX_REMOTE_SESSIONS) {
+            res.statusCode = 429;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ error: "TOO_MANY_SESSIONS" }));
+            return;
+          }
           const sid = randomBytes(16).toString("hex");
           res.writeHead(200, {
             "Content-Type": "text/event-stream",
@@ -468,6 +517,12 @@ export class LegacySseMcpGateway {
 
         if (req.method === "POST" && url.pathname === "/messages") {
           const sid = url.searchParams.get("sessionId") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,128}$/.test(sid)) {
+            res.statusCode = 400;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ error: "INVALID_SESSION_ID" }));
+            return;
+          }
           const stream = this.sessions.get(sid);
           if (!stream) {
             res.statusCode = 403;

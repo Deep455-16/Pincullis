@@ -1,17 +1,18 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonical, launchHash } from "../pin.js";
 import { safeJsonParse, sha256Hex } from "../p9/types.js";
 import { applyOwnerOnlyPermissions } from "../platform.js";
 import { formatServerDiff, parseSafeJsonObject, protect, unprotect } from "../protect.js";
 import { safeAtomicWriteNoFollow, safeReadFileNoFollow } from "../safefs.js";
-import { redactArgs, redactUrl } from "../scan.js";
+import { parsePincullisWrapper, redactArgs, redactUrl } from "../scan.js";
 import {
   DesktopBackendError,
   UNSAFE_OBJECT_KEYS,
   type AgentId,
   type DiscoveredToolInfo,
   type McpCategory,
+  type McpServerRecord,
   type McpTransportType,
   type PolicyPresetId,
 } from "./types.js";
@@ -37,6 +38,16 @@ export interface RegistryServerEntry {
   updatedAt: string;
 }
 
+export interface RegistryEntryMeta {
+  type?: string;
+  command?: string;
+  argsHash?: string;
+  cwd?: string;
+  endpoint?: string;
+  envHashes: Record<string, string>;
+  behindPincullis: boolean;
+}
+
 export interface RegistryIntegration {
   integrationId: string;
   agentId: AgentId;
@@ -47,11 +58,26 @@ export interface RegistryIntegration {
   manifestPath?: string;
   syncStatus: SyncStatus;
   lastAppliedConfigHash?: string;
+  lastAppliedCanonicalHash?: string;
+  lastAppliedEntryHash?: string;
   lastAppliedServerHash?: string;
+  lastEntryMeta?: RegistryEntryMeta;
+  lastKnownServerNames?: string[];
+  lastKnownBehindPincullis?: boolean;
+  baselineEstablishedAt?: string;
+  driftDetails?: string[];
   externalChangeDetected: boolean;
   backupId?: string;
   lastSyncedAt?: string;
   lastError?: string;
+}
+
+export interface ReconcileRegistryResult {
+  importedServers: number;
+  importedIntegrations: number;
+  totalServers: number;
+  totalIntegrations: number;
+  snapshot: RegistrySnapshot;
 }
 
 export interface RegistrySnapshot {
@@ -133,8 +159,112 @@ function readConfigSafe(configPath: string): { exists: boolean; raw: string; has
   if (!existsSync(configPath)) {
     return { exists: false, raw: "{}\n", hash: sha256Hex("{}\n"), obj: {} };
   }
-  const raw = readFileSync(configPath, "utf8");
+  const raw = safeReadFileNoFollow(configPath, { allowDarwinSystemRoots: true, maxBytes: 5 * 1024 * 1024 });
   return { exists: true, raw, hash: sha256Hex(raw), obj: parseSafeJsonObject(raw, configPath) };
+}
+
+function peekContainer(
+  parsed: Record<string, unknown>,
+  explicitRootKey?: string,
+): Record<string, unknown> {
+  if (explicitRootKey && isPlainObject(parsed[explicitRootKey])) {
+    return parsed[explicitRootKey] as Record<string, unknown>;
+  }
+  if (isPlainObject(parsed.mcpServers)) return parsed.mcpServers as Record<string, unknown>;
+  if (isPlainObject(parsed.servers)) return parsed.servers as Record<string, unknown>;
+  if (isPlainObject(parsed.mcp) && isPlainObject((parsed.mcp as Record<string, unknown>).servers)) {
+    return (parsed.mcp as Record<string, unknown>).servers as Record<string, unknown>;
+  }
+  return {};
+}
+
+interface CanonicalConfigFingerprint {
+  rawHash: string;
+  canonicalConfigHash: string;
+  entryHash: string;
+  serverNames: string[];
+  entryMeta?: RegistryEntryMeta;
+  behindPincullis: boolean;
+}
+
+function normalizeServerEntryMeta(rawEntry: unknown): RegistryEntryMeta {
+  if (!isPlainObject(rawEntry)) {
+    return { envHashes: {}, behindPincullis: false };
+  }
+  const command = typeof rawEntry.command === "string" ? rawEntry.command : undefined;
+  const args = Array.isArray(rawEntry.args) ? rawEntry.args.map((a) => String(a)) : undefined;
+  const type = typeof rawEntry.type === "string"
+    ? rawEntry.type
+    : typeof rawEntry.transport === "string"
+      ? rawEntry.transport
+      : undefined;
+  const cwd = typeof rawEntry.cwd === "string" ? rawEntry.cwd : undefined;
+  const endpoint =
+    typeof rawEntry.url === "string"
+      ? rawEntry.url
+      : typeof rawEntry.serverUrl === "string"
+        ? rawEntry.serverUrl
+        : typeof rawEntry.endpoint === "string"
+          ? rawEntry.endpoint
+          : undefined;
+  const envHashes: Record<string, string> = {};
+  if (isPlainObject(rawEntry.env)) {
+    for (const k of Object.keys(rawEntry.env).sort()) {
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      // Store SHA-256 of value ONLY — never raw credentials!
+      envHashes[k] = sha256Hex(String(rawEntry.env[k] ?? ""));
+    }
+  }
+  const wrapped = command && args ? parsePincullisWrapper(command, args) : undefined;
+  const behindPincullis = Boolean(wrapped && wrapped.mode === "run");
+  return {
+    type,
+    command,
+    argsHash: args ? sha256Hex(canonical(args)) : undefined,
+    cwd,
+    endpoint,
+    envHashes,
+    behindPincullis,
+  };
+}
+
+export function extractCanonicalConfigFingerprint(
+  configPath: string,
+  serverName: string,
+  explicitRootKey?: string,
+): CanonicalConfigFingerprint {
+  const cfg = readConfigSafe(configPath);
+  const container = peekContainer(cfg.obj, explicitRootKey);
+  const normalizedAll: Record<string, RegistryEntryMeta> = {};
+  for (const key of Object.keys(container).sort()) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    normalizedAll[key] = normalizeServerEntryMeta(container[key]);
+  }
+  const serverNames = Object.keys(normalizedAll).sort();
+  const entryMeta = Object.hasOwn(normalizedAll, serverName) ? normalizedAll[serverName] : undefined;
+  return {
+    rawHash: cfg.hash,
+    canonicalConfigHash: sha256Hex(canonical(normalizedAll)),
+    entryHash: sha256Hex(canonical(entryMeta ?? null)),
+    serverNames,
+    entryMeta,
+    behindPincullis: Boolean(entryMeta?.behindPincullis),
+  };
+}
+
+function diffEntryMeta(before: RegistryEntryMeta | undefined, after: RegistryEntryMeta | undefined): string[] {
+  const details: string[] = [];
+  if (!before && after) return ["server-added"];
+  if (before && !after) return ["server-removed"];
+  if (!before || !after) return [];
+  if (before.behindPincullis && !after.behindPincullis) details.push("wrapper-removed");
+  if ((before.command ?? null) !== (after.command ?? null)) details.push("command-modified");
+  if ((before.argsHash ?? null) !== (after.argsHash ?? null)) details.push("args-modified");
+  if ((before.cwd ?? null) !== (after.cwd ?? null)) details.push("cwd-modified");
+  if ((before.endpoint ?? null) !== (after.endpoint ?? null)) details.push("endpoint-modified");
+  if ((before.type ?? null) !== (after.type ?? null)) details.push("transport-modified");
+  if (canonical(before.envHashes) !== canonical(after.envHashes)) details.push("env-modified");
+  return details;
 }
 
 function sanitizeEnvKeys(envKeys: string[]): string[] {
@@ -366,34 +496,178 @@ export class CentralMcpRegistry {
   detectExternalChanges(): RegistryIntegration[] {
     let dirty = false;
     for (const intg of this.data.integrations) {
-      if (!intg.lastAppliedConfigHash) continue;
+      if (!intg.lastAppliedConfigHash && !intg.lastAppliedCanonicalHash) continue;
       if (!existsSync(intg.configPath)) {
-        if (!intg.externalChangeDetected || intg.syncStatus !== "conflict") {
+        if (!intg.externalChangeDetected || intg.syncStatus !== "conflict" || !intg.driftDetails?.includes("config-deleted")) {
           intg.externalChangeDetected = true;
           intg.syncStatus = "conflict";
+          intg.driftDetails = ["config-deleted"];
           intg.lastError = "target IDE configuration file was deleted externally";
           dirty = true;
         }
         continue;
       }
       try {
-        const liveHash = sha256Hex(readFileSync(intg.configPath, "utf8"));
-        if (liveHash !== intg.lastAppliedConfigHash) {
-          if (!intg.externalChangeDetected || intg.syncStatus !== "conflict") {
-            intg.externalChangeDetected = true;
-            intg.syncStatus = "conflict";
-            intg.lastError = "external configuration modification detected (fingerprint mismatch)";
-            dirty = true;
+        if (intg.lastAppliedCanonicalHash) {
+          const live = extractCanonicalConfigFingerprint(intg.configPath, intg.serverName, intg.rootKey);
+          if (live.canonicalConfigHash !== intg.lastAppliedCanonicalHash) {
+            const details = new Set<string>();
+            if (!live.entryMeta) {
+              details.add("server-removed");
+              if (intg.lastKnownBehindPincullis) details.add("wrapper-removed");
+            } else {
+              for (const d of diffEntryMeta(intg.lastEntryMeta, live.entryMeta)) details.add(d);
+            }
+            const known = new Set(intg.lastKnownServerNames ?? []);
+            const current = new Set(live.serverNames);
+            if (intg.lastKnownServerNames) {
+              for (const n of current) {
+                if (!known.has(n)) details.add("external-server-added");
+              }
+              for (const n of known) {
+                if (n !== intg.serverName && !current.has(n)) details.add("external-server-removed");
+              }
+            }
+            if (details.size === 0) details.add("entry-modified");
+            const nextDetails = [...details].sort();
+            const nextErr = `external configuration modification detected: ${nextDetails.join(", ")}`;
+            if (
+              !intg.externalChangeDetected ||
+              intg.syncStatus !== "conflict" ||
+              intg.lastError !== nextErr
+            ) {
+              intg.externalChangeDetected = true;
+              intg.syncStatus = "conflict";
+              intg.driftDetails = nextDetails;
+              intg.lastError = nextErr;
+              dirty = true;
+            }
+          }
+        } else if (intg.lastAppliedConfigHash) {
+          const raw = safeReadFileNoFollow(intg.configPath, { allowDarwinSystemRoots: true, maxBytes: 5 * 1024 * 1024 });
+          const liveHash = sha256Hex(raw);
+          if (liveHash !== intg.lastAppliedConfigHash) {
+            if (!intg.externalChangeDetected || intg.syncStatus !== "conflict") {
+              intg.externalChangeDetected = true;
+              intg.syncStatus = "conflict";
+              intg.driftDetails = ["config-modified"];
+              intg.lastError = "external configuration modification detected (fingerprint mismatch)";
+              dirty = true;
+            }
           }
         }
       } catch (e) {
-        intg.syncStatus = "error";
+        intg.externalChangeDetected = true;
+        intg.syncStatus = "conflict";
+        intg.driftDetails = ["config-corrupt"];
         intg.lastError = e instanceof Error ? e.message : String(e);
         dirty = true;
       }
     }
     if (dirty) this.save();
     return this.getSnapshot().integrations;
+  }
+
+  /**
+   * Non-destructively imports discovered IDE MCP integrations into the central registry
+   * and captures their canonical security-relevant baseline fingerprints without ever
+   * modifying external configuration files or overwriting existing conflict states.
+   */
+  reconcileDiscovered(servers: McpServerRecord[]): ReconcileRegistryResult {
+    let importedServers = 0;
+    let importedIntegrations = 0;
+    let dirty = false;
+    const now = new Date().toISOString();
+
+    for (const srv of servers) {
+      if (!srv.configPath || !existsSync(srv.configPath)) continue;
+      const resolvedConfig = resolve(srv.configPath);
+      const existingServer = this.data.servers.find((s) => s.id === srv.id);
+      if (!existingServer) {
+        this.data.servers.push({
+          id: srv.id,
+          name: srv.name,
+          category: srv.category,
+          transport: srv.transport,
+          command: srv.upstreamCommand ?? srv.command,
+          args: srv.transport === "stdio" ? (srv.upstreamArgs ?? srv.args ?? []) : undefined,
+          endpoint: srv.endpoint,
+          cwd: srv.cwd,
+          envKeys: sanitizeEnvKeys(srv.envKeys),
+          tools: srv.tools ?? [],
+          manifestPath: srv.manifestPath ? resolve(srv.manifestPath) : undefined,
+          version: 1,
+          updatedAt: now,
+        });
+        importedServers += 1;
+        dirty = true;
+      }
+
+      const existingIntg = this.data.integrations.find(
+        (i) => i.agentId === srv.agentId && resolve(i.configPath) === resolvedConfig && i.serverName === srv.name,
+      );
+      if (existingIntg) {
+        // Never overwrite conflict or drifted states; only backfill missing canonical baseline.
+        if (!existingIntg.externalChangeDetected && !existingIntg.lastAppliedCanonicalHash) {
+          try {
+            const fp = extractCanonicalConfigFingerprint(resolvedConfig, srv.name, existingIntg.rootKey);
+            existingIntg.lastAppliedConfigHash = fp.rawHash;
+            existingIntg.lastAppliedCanonicalHash = fp.canonicalConfigHash;
+            existingIntg.lastAppliedEntryHash = fp.entryHash;
+            existingIntg.lastEntryMeta = fp.entryMeta;
+            existingIntg.lastKnownServerNames = fp.serverNames;
+            existingIntg.lastKnownBehindPincullis = fp.behindPincullis;
+            existingIntg.baselineEstablishedAt = existingIntg.baselineEstablishedAt ?? now;
+            dirty = true;
+          } catch {
+            // Skip unreadable config; discovery reports parseError separately.
+          }
+        }
+        continue;
+      }
+
+      try {
+        const fp = extractCanonicalConfigFingerprint(resolvedConfig, srv.name);
+        const integrationId = `intg-${sha256Hex(`${srv.agentId}:${resolvedConfig}:${srv.id}`).slice(0, 12)}`;
+        this.data.integrations.push({
+          integrationId,
+          agentId: srv.agentId,
+          serverId: srv.id,
+          serverName: srv.name,
+          configPath: resolvedConfig,
+          manifestPath: srv.manifestPath ? resolve(srv.manifestPath) : undefined,
+          syncStatus: "in-sync",
+          lastAppliedConfigHash: fp.rawHash,
+          lastAppliedCanonicalHash: fp.canonicalConfigHash,
+          lastAppliedEntryHash: fp.entryHash,
+          lastAppliedServerHash: hashObject({
+            command: srv.upstreamCommand ?? srv.command,
+            args: srv.upstreamArgs ?? srv.args,
+            endpoint: srv.endpoint,
+            manifestPath: srv.manifestPath,
+          }),
+          lastEntryMeta: fp.entryMeta,
+          lastKnownServerNames: fp.serverNames,
+          lastKnownBehindPincullis: fp.behindPincullis,
+          baselineEstablishedAt: now,
+          driftDetails: [],
+          externalChangeDetected: false,
+        });
+        importedIntegrations += 1;
+        dirty = true;
+      } catch {
+        // Never fabricate a baseline for unreadable/corrupt/symlinked config files.
+      }
+    }
+
+    if (dirty) this.save();
+    return {
+      importedServers,
+      importedIntegrations,
+      totalServers: this.data.servers.length,
+      totalIntegrations: this.data.integrations.length,
+      snapshot: this.getSnapshot(),
+    };
   }
 
   previewSync(integrationId: string): SyncPreviewResult {
@@ -488,8 +762,15 @@ export class CentralMcpRegistry {
       warnings.push(...pRes.warnings);
     }
 
-    const finalRaw = readFileSync(intg.configPath, "utf8");
-    intg.lastAppliedConfigHash = sha256Hex(finalRaw);
+    const fp = extractCanonicalConfigFingerprint(intg.configPath, server.name, intg.rootKey);
+    intg.lastAppliedConfigHash = fp.rawHash;
+    intg.lastAppliedCanonicalHash = fp.canonicalConfigHash;
+    intg.lastAppliedEntryHash = fp.entryHash;
+    intg.lastEntryMeta = fp.entryMeta;
+    intg.lastKnownServerNames = fp.serverNames;
+    intg.lastKnownBehindPincullis = fp.behindPincullis;
+    intg.baselineEstablishedAt = new Date().toISOString();
+    intg.driftDetails = [];
     intg.lastAppliedServerHash = hashObject({
       command: server.command,
       args: server.args,
@@ -526,8 +807,17 @@ export class CentralMcpRegistry {
     }
 
     if (opts.resolution === "keep-external") {
-      const cfg = readConfigSafe(intg.configPath);
-      intg.lastAppliedConfigHash = cfg.hash;
+      if (existsSync(intg.configPath)) {
+        const fp = extractCanonicalConfigFingerprint(intg.configPath, intg.serverName, intg.rootKey);
+        intg.lastAppliedConfigHash = fp.rawHash;
+        intg.lastAppliedCanonicalHash = fp.canonicalConfigHash;
+        intg.lastAppliedEntryHash = fp.entryHash;
+        intg.lastEntryMeta = fp.entryMeta;
+        intg.lastKnownServerNames = fp.serverNames;
+        intg.lastKnownBehindPincullis = fp.behindPincullis;
+        intg.baselineEstablishedAt = new Date().toISOString();
+      }
+      intg.driftDetails = [];
       intg.externalChangeDetected = false;
       intg.syncStatus = "in-sync";
       intg.lastError = undefined;
@@ -556,10 +846,18 @@ export class CentralMcpRegistry {
         cwd: this.cwd,
         yes: true,
       });
-      if (existsSync(intg.configPath)) {
-        intg.lastAppliedConfigHash = sha256Hex(readFileSync(intg.configPath, "utf8"));
-      }
     }
+    if (existsSync(intg.configPath)) {
+      const fp = extractCanonicalConfigFingerprint(intg.configPath, intg.serverName, intg.rootKey);
+      intg.lastAppliedConfigHash = fp.rawHash;
+      intg.lastAppliedCanonicalHash = fp.canonicalConfigHash;
+      intg.lastAppliedEntryHash = fp.entryHash;
+      intg.lastEntryMeta = fp.entryMeta;
+      intg.lastKnownServerNames = fp.serverNames;
+      intg.lastKnownBehindPincullis = fp.behindPincullis;
+      intg.baselineEstablishedAt = new Date().toISOString();
+    }
+    intg.driftDetails = [];
     intg.externalChangeDetected = false;
     intg.syncStatus = "in-sync";
     intg.lastError = undefined;

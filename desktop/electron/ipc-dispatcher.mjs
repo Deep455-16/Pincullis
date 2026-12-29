@@ -30,16 +30,30 @@ export class IpcDispatchError extends Error {
   }
 }
 
-function validateJsonSafe(value, seen = new WeakSet(), depth = 0) {
+export const MAX_IPC_PAYLOAD_BYTES = 1_048_576; // 1 MiB
+export const MAX_IPC_OBJECT_KEYS = 1_000;
+
+function validateJsonSafe(value, seen = new WeakSet(), depth = 0, budget = { bytes: 0 }) {
   if (depth > 32) {
     throw new IpcDispatchError("INVALID_REQUEST", "IPC request payload exceeds maximum nesting depth (32)");
   }
   if (value === null || value === undefined) return;
   const t = typeof value;
-  if (t === "string" || t === "boolean") return;
+  if (t === "string") {
+    budget.bytes += Buffer.byteLength(value, "utf8");
+    if (budget.bytes > MAX_IPC_PAYLOAD_BYTES) {
+      throw new IpcDispatchError("PAYLOAD_TOO_LARGE", "IPC request payload exceeds maximum size (1 MiB)");
+    }
+    return;
+  }
+  if (t === "boolean") return;
   if (t === "number") {
     if (!Number.isFinite(value)) {
       throw new IpcDispatchError("INVALID_REQUEST", "IPC request payload contains non-finite number");
+    }
+    budget.bytes += 8;
+    if (budget.bytes > MAX_IPC_PAYLOAD_BYTES) {
+      throw new IpcDispatchError("PAYLOAD_TOO_LARGE", "IPC request payload exceeds maximum size (1 MiB)");
     }
     return;
   }
@@ -54,18 +68,26 @@ function validateJsonSafe(value, seen = new WeakSet(), depth = 0) {
     if (value.length > 10_000) {
       throw new IpcDispatchError("INVALID_REQUEST", "IPC request array exceeds maximum length (10000)");
     }
-    for (const item of value) validateJsonSafe(item, seen, depth + 1);
+    for (const item of value) validateJsonSafe(item, seen, depth + 1, budget);
     return;
   }
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
     throw new IpcDispatchError("INVALID_REQUEST", "IPC request payload must contain plain objects only");
   }
-  for (const key of Object.keys(value)) {
+  const keys = Object.keys(value);
+  if (keys.length > MAX_IPC_OBJECT_KEYS) {
+    throw new IpcDispatchError("INVALID_REQUEST", `IPC request object exceeds maximum key count (${MAX_IPC_OBJECT_KEYS})`);
+  }
+  for (const key of keys) {
     if (key === "__proto__" || key === "constructor" || key === "prototype") {
       throw new IpcDispatchError("INVALID_REQUEST", `IPC request payload contains forbidden key "${key}"`);
     }
-    validateJsonSafe(value[key], seen, depth + 1);
+    budget.bytes += Buffer.byteLength(key, "utf8");
+    if (budget.bytes > MAX_IPC_PAYLOAD_BYTES) {
+      throw new IpcDispatchError("PAYLOAD_TOO_LARGE", "IPC request payload exceeds maximum size (1 MiB)");
+    }
+    validateJsonSafe(value[key], seen, depth + 1, budget);
   }
 }
 

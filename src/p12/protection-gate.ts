@@ -4,6 +4,7 @@ import { detectCapabilities } from "../platform.js";
 import type { BypassPostureReport } from "./bypass-mitigation.js";
 import type { RegistrySnapshot } from "./registry.js";
 import type { SiemStatusSnapshot } from "./siem.js";
+import type { ToolComparisonReport } from "./tool-integrity.js";
 import type {
   AgentRecord,
   DesktopAuditStatus,
@@ -75,7 +76,7 @@ export interface ProtectionGateOverview {
 export interface SubsystemDiagnosticRecord {
   id: string;
   name: string;
-  status: "pass" | "warn" | "fail" | "unknown";
+  status: "pass" | "warn" | "fail" | "unknown" | "not-applicable" | "unsupported";
   lastCheck: string;
   detail: string;
   error?: string;
@@ -115,6 +116,7 @@ export interface ProtectionGateContext {
   gateway: GatewayStatusSnapshot;
   audit: DesktopAuditStatus;
   bypass: BypassPostureReport;
+  toolReports?: ToolComparisonReport[];
 }
 
 function emptyCounts(): Record<ProtectionGateState, number> {
@@ -177,6 +179,9 @@ export function evaluateProtectionGates(ctx: ProtectionGateContext): ProtectionG
     const manifestCheck = s.manifestPath
       ? (manifestCache.get(s.manifestPath) ?? isManifestLoadable(s.manifestPath))
       : { status: "missing" as const };
+    const toolReport = ctx.toolReports?.find((r) => r.serverId === s.id);
+    const pinStoreTampered = Boolean(toolReport && !toolReport.storeIntegrityOk);
+    const hasModifiedTool = Boolean(toolReport && toolReport.summary.modified > 0);
 
     const configStatus: IntegrationGateRecord["configStatus"] = hasConflict
       ? "conflict"
@@ -225,6 +230,16 @@ export function evaluateProtectionGates(ctx: ProtectionGateContext): ProtectionG
       lastFailure = "Integration authorization revoked by administrator";
       riskExplanation = "This integration is explicitly revoked and blocked from authorized execution.";
       remediations.push("Restore authorization only after reviewing policy and running live verification.");
+    } else if (pinStoreTampered) {
+      state = "BLOCKED";
+      lastFailure = toolReport?.storeError ?? "Tool pin store integrity check failed";
+      riskExplanation = "tool-pins.json failed integrity verification; fail-closed gate denies execution.";
+      remediations.push("Investigate unexpected edits to tool-pins.json and re-approve trusted tools.");
+    } else if (hasModifiedTool) {
+      state = "BLOCKED";
+      lastFailure = `${toolReport!.summary.modified} tool definition(s) modified since approval`;
+      riskExplanation = "Tool definition SHA-256 mismatch detected (potential rug-pull); execution is blocked until reapproved.";
+      remediations.push("Review the exact field-by-field diff in MCP Server Registry and explicitly reapprove.");
     } else if (manifestCheck.status === "invalid") {
       state = "BLOCKED";
       lastFailure = manifestCheck.error ?? "Policy manifest invalid or missing";
@@ -437,11 +452,11 @@ export function runSubsystemDiagnostics(ctx: DiagnosticsContext): DiagnosticsRep
     {
       id: "electron-main",
       name: "Electron Main Host",
-      status: process.versions.electron ? "pass" : "unknown",
+      status: process.versions.electron ? "pass" : "not-applicable",
       lastCheck: checkedAt,
       detail: process.versions.electron
         ? `Electron ${process.versions.electron} (Node ${process.versions.node})`
-        : `Running in Node.js server mode (${process.versions.node})`,
+        : `CLI/Node.js execution mode (${process.versions.node}); Electron runtime not applicable in this invocation`,
     },
     {
       id: "ipc-dispatcher",
@@ -530,9 +545,11 @@ export function runSubsystemDiagnostics(ctx: DiagnosticsContext): DiagnosticsRep
     {
       id: "update-subsystem",
       name: "Update Subsystem",
-      status: "warn",
+      status: process.env.PINCULLIS_UPDATE_PUBLIC_KEY ? "pass" : "unsupported",
       lastCheck: checkedAt,
-      detail: "Ed25519 signature verification ready; automatic network polling disabled until release public key is configured (LIM-10)",
+      detail: process.env.PINCULLIS_UPDATE_PUBLIC_KEY
+        ? "Ed25519 release public key configured; signed update verification active"
+        : "Ed25519 signature verification ready; automatic network updates unsupported until release public key is configured (LIM-10)",
     },
     {
       id: "siem-exporter",

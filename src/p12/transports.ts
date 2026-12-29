@@ -79,7 +79,7 @@ function classifyToolRisk(name: string, description: string): DiscoveredToolInfo
   return "unknown";
 }
 
-function summarizeTool(tool: { name: string; description?: string; inputSchema?: Record<string, unknown> }): DiscoveredToolInfo {
+function summarizeTool(tool: { name: string; description?: string; inputSchema?: Record<string, unknown>; annotations?: Record<string, unknown> }): DiscoveredToolInfo {
   const schema = tool.inputSchema ?? {};
   const props =
     typeof schema.properties === "object" && schema.properties !== null && !Array.isArray(schema.properties)
@@ -95,6 +95,8 @@ function summarizeTool(tool: { name: string; description?: string; inputSchema?:
     inputSchemaKeys: props,
     requiredArgs: required,
     riskHint: classifyToolRisk(tool.name, desc),
+    ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+    ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
   };
 }
 

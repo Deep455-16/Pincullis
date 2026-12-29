@@ -1,7 +1,29 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { unpinnedReason } from "../pin.js";
 import type { ToolComparisonReport } from "./tool-integrity.js";
 import type { McpServerRecord } from "./types.js";
+
+export function isEphemeralTempPath(p: string | undefined): boolean {
+  if (!p) return false;
+  const norm = p.replace(/\\/g, "/");
+  const osTmp = tmpdir().replace(/\\/g, "/").replace(/\/+$/, "");
+  let realTmp = osTmp;
+  try {
+    realTmp = realpathSync(tmpdir()).replace(/\\/g, "/").replace(/\/+$/, "");
+  } catch {
+    // Fallback to raw os.tmpdir().
+  }
+  return (
+    norm.startsWith("/tmp/") ||
+    norm.startsWith("/private/tmp/") ||
+    norm.startsWith("/var/tmp/") ||
+    norm.startsWith("/private/var/tmp/") ||
+    (osTmp.length > 1 && norm.startsWith(`${osTmp}/`)) ||
+    (realTmp.length > 1 && norm.startsWith(`${realTmp}/`))
+  );
+}
 
 export type SecurityFindingSeverity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -370,6 +392,22 @@ export function inspectMcpServerSecurity(
       enforcementAvailable: "gateway",
       remediation: "Generate and validate a policy in Security Policies before activating protection.",
       remediationStatus: "open",
+    });
+  }
+
+  // 9. Ephemeral /tmp manifest path warning
+  if (isEphemeralTempPath(server.manifestPath)) {
+    push({
+      severity: "medium",
+      category: "filesystem",
+      kind: "potential_risk",
+      title: "Manifest resides in an ephemeral temporary directory",
+      evidence: `manifestPath=${server.manifestPath}`,
+      explanation:
+        "Temporary directories such as /tmp or /private/tmp are cleared on reboot and shared across local processes. Move persistent production manifests to an owner-only (0700) state directory.",
+      enforcementAvailable: "partial",
+      remediation: "Keep /tmp strictly for isolated test fixtures; migrate persistent policies via migrateManifestToStateDir().",
+      remediationStatus: "requires_user_action",
     });
   }
 

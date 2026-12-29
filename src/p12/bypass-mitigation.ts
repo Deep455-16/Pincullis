@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { verifyOwnerOnlyPermissions } from "../platform.js";
+import { applyOwnerOnlyPermissions, createProcessObserver, verifyOwnerOnlyPermissions } from "../platform.js";
 import { safeJsonParse, sha256Hex } from "../p9/types.js";
-import { applyOwnerOnlyPermissions } from "../platform.js";
 import { safeAtomicWriteNoFollow, safeReadFileNoFollow } from "../safefs.js";
 import { redactArgs } from "../scan.js";
+import type { RegistrySnapshot } from "./registry.js";
+import { isEphemeralTempPath } from "./security-inspector.js";
 import type { McpServerRecord } from "./types.js";
 import { DesktopBackendError } from "./types.js";
 
@@ -25,6 +26,9 @@ export interface BypassPostureReport {
   duplicateDirectCount: number;
   exposedCredentialsCount: number;
   permissiveConfigCount: number;
+  ephemeralManifestCount?: number;
+  wrapperRemovedCount?: number;
+  unmanagedProcessCount?: number;
   findings: BypassFinding[];
   residualRisks: string[];
 }
@@ -97,16 +101,27 @@ export class SecretVaultStore {
   }
 }
 
+export interface BypassAssessmentOptions {
+  registry?: RegistrySnapshot;
+  checkRunningProcesses?: boolean;
+}
+
+const KNOWN_MCP_PROC_RE = /(@modelcontextprotocol\/server-|server-filesystem|server-github|server-git|server-postgres|server-sqlite)/i;
+
 /**
- * Assesses direct-upstream bypass exposure across all discovered IDE configurations.
+ * Assesses direct-upstream bypass exposure across all discovered IDE configurations,
+ * central registry drift state, ephemeral manifest locations, and (optionally) live processes.
  * Never claims universal bypass prevention under a shared OS user account.
  */
-export function assessBypassPosture(servers: McpServerRecord[]): BypassPostureReport {
+export function assessBypassPosture(servers: McpServerRecord[], options: BypassAssessmentOptions = {}): BypassPostureReport {
   const findings: BypassFinding[] = [];
   let directUnroutedCount = 0;
   let duplicateDirectCount = 0;
   let exposedCredentialsCount = 0;
   let permissiveConfigCount = 0;
+  let ephemeralManifestCount = 0;
+  let wrapperRemovedCount = 0;
+  let unmanagedProcessCount = 0;
 
   // Map upstream command signatures that ARE behind Pincullis.
   const protectedUpstreams = new Set<string>();
@@ -177,12 +192,78 @@ export function assessBypassPosture(servers: McpServerRecord[]): BypassPostureRe
         });
       }
     }
+
+    // 5. Ephemeral /tmp manifest path
+    if (isEphemeralTempPath(s.manifestPath)) {
+      ephemeralManifestCount++;
+      findings.push({
+        id: `bypass-tmp-${s.id}`,
+        severity: "medium",
+        rule: "bypass.ephemeral-temp-manifest",
+        serverName: s.name,
+        configPath: s.manifestPath,
+        detail: `Manifest for "${s.name}" is stored in an ephemeral temp directory (${s.manifestPath}).`,
+        remediation: "Use /tmp only for isolated test fixtures; migrate persistent policies into an owner-only (0700) state directory.",
+      });
+    }
+  }
+
+  // 6. Registry wrapper-removal / external bypass drift
+  if (options.registry) {
+    for (const intg of options.registry.integrations) {
+      if (intg.driftDetails?.includes("wrapper-removed")) {
+        wrapperRemovedCount++;
+        findings.push({
+          id: `bypass-wraprm-${intg.integrationId}`,
+          severity: "high",
+          rule: "bypass.wrapper-removed",
+          serverName: intg.serverName,
+          configPath: intg.configPath,
+          detail: `Pincullis gateway wrapper was externally removed from "${intg.serverName}" in ${intg.configPath}.`,
+          remediation: "Restore the backup or re-apply protection through Pincullis Desktop.",
+        });
+      }
+    }
+  }
+
+  // 7. Best-effort check for unmanaged MCP server child processes (never terminates anything)
+  if (options.checkRunningProcesses) {
+    try {
+      const obs = createProcessObserver();
+      const procs = obs.snapshot();
+      const byPid = new Map(procs.map((p) => [p.pid, p]));
+      for (const p of procs) {
+        if (p.pid === process.pid) continue;
+        if (!KNOWN_MCP_PROC_RE.test(p.name)) continue;
+        let cur = byPid.get(p.ppid);
+        let managedByPincullis = false;
+        for (let depth = 0; depth < 6 && cur; depth++) {
+          if (/pincullis/i.test(cur.name)) {
+            managedByPincullis = true;
+            break;
+          }
+          cur = cur.ppid !== cur.pid ? byPid.get(cur.ppid) : undefined;
+        }
+        if (!managedByPincullis) {
+          unmanagedProcessCount++;
+          findings.push({
+            id: `bypass-proc-${p.pid}`,
+            severity: "medium",
+            rule: "bypass.unmanaged-mcp-process",
+            detail: `Detected running MCP-like process pid=${p.pid} (${p.name.slice(0, 80)}) without a Pincullis parent gateway.`,
+            remediation: "Confirm whether this process belongs to an unprotected direct launch or an unrelated test.",
+          });
+        }
+      }
+    } catch {
+      // Process observer unavailable in restricted sandboxes; omit without failing.
+    }
   }
 
   const scoreLabel: BypassPostureReport["scoreLabel"] =
-    directUnroutedCount > 0 || duplicateDirectCount > 0 || exposedCredentialsCount > 0
+    directUnroutedCount > 0 || duplicateDirectCount > 0 || exposedCredentialsCount > 0 || wrapperRemovedCount > 0
       ? "EXPOSED"
-      : permissiveConfigCount > 0
+      : permissiveConfigCount > 0 || ephemeralManifestCount > 0 || unmanagedProcessCount > 0
         ? "MODERATE"
         : "HARDENED";
 
@@ -193,11 +274,71 @@ export function assessBypassPosture(servers: McpServerRecord[]): BypassPostureRe
     duplicateDirectCount,
     exposedCredentialsCount,
     permissiveConfigCount,
+    ephemeralManifestCount,
+    wrapperRemovedCount,
+    unmanagedProcessCount,
     findings,
     residualRisks: [
       "Under a single shared OS user account, any process with the same UID/SID can still invoke locally installed executables directly.",
       "For stronger isolation, run the Pincullis gateway under a dedicated service account with restricted access to upstream credentials and binaries.",
     ],
+  };
+}
+
+export interface MigrateManifestResult {
+  sourceManifest: string;
+  targetDir: string;
+  targetManifest: string;
+  targetLock?: string;
+  backupManifest: string;
+  migratedAt: string;
+}
+
+/**
+ * Safely migrates a persistent manifest (+ lockfile) out of an ephemeral directory
+ * into an owner-only (0700/0600) Pincullis state directory using O_NOFOLLOW atomic writes.
+ * Requires explicit `confirm: true` and preserves the original as a backup copy.
+ */
+export function migrateManifestToStateDir(input: {
+  manifestPath: string;
+  stateDir: string;
+  serverName: string;
+  confirm: boolean;
+}): MigrateManifestResult {
+  if (!input.confirm) {
+    throw new DesktopBackendError("CONFIRMATION_REQUIRED", "migrate.confirm-required", "explicit confirmation is required to migrate a manifest");
+  }
+  const safeName = input.serverName.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (!safeName || safeName === "." || safeName === "..") {
+    throw new DesktopBackendError("VALIDATION_ERROR", "migrate.invalid-name", "invalid server name for policy migration directory");
+  }
+  const srcManifest = resolve(input.manifestPath);
+  const srcContent = safeReadFileNoFollow(srcManifest, { allowDarwinSystemRoots: true, maxBytes: 2 * 1024 * 1024 });
+  const targetDir = join(resolve(input.stateDir), "policies", safeName);
+  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  applyOwnerOnlyPermissions(targetDir, 0o700, true);
+
+  const backupManifest = join(targetDir, `pincullis.yaml.bak-${Date.now()}`);
+  safeAtomicWriteNoFollow(backupManifest, srcContent, 0o600, { rejectHardlinks: true, allowDarwinSystemRoots: true });
+
+  const targetManifest = join(targetDir, "pincullis.yaml");
+  safeAtomicWriteNoFollow(targetManifest, srcContent, 0o600, { rejectHardlinks: true, allowDarwinSystemRoots: true });
+
+  const srcLock = join(dirname(srcManifest), "pincullis.lock.json");
+  let targetLock: string | undefined;
+  if (existsSync(srcLock)) {
+    const lockContent = safeReadFileNoFollow(srcLock, { allowDarwinSystemRoots: true, maxBytes: 10 * 1024 * 1024 });
+    targetLock = join(targetDir, "pincullis.lock.json");
+    safeAtomicWriteNoFollow(targetLock, lockContent, 0o600, { rejectHardlinks: true, allowDarwinSystemRoots: true });
+  }
+
+  return {
+    sourceManifest: srcManifest,
+    targetDir,
+    targetManifest,
+    targetLock,
+    backupManifest,
+    migratedAt: new Date().toISOString(),
   };
 }
 
@@ -211,7 +352,7 @@ export function isolateCredentialsFromConfig(
   vault: SecretVaultStore,
 ): { refId: string; isolatedKeys: string[]; vaultPath: string } {
   const resolved = resolve(configPath);
-  const raw = readFileSync(resolved, "utf8");
+  const raw = safeReadFileNoFollow(resolved, { allowDarwinSystemRoots: true, maxBytes: 5 * 1024 * 1024 });
   const parsed = safeJsonParse(raw) as Record<string, unknown>;
   const root =
     (typeof parsed.mcpServers === "object" && parsed.mcpServers !== null ? parsed.mcpServers : undefined) ??

@@ -167,16 +167,22 @@ export function launchProblem(lock: Lock, name: string, config: ServerConfig, cw
   }
 }
 
-export async function verify(manifest: Manifest): Promise<Problem[]> {
+export async function verifyWithTools(manifest: Manifest): Promise<{ problems: Problem[]; toolsByServer: Record<string, ToolDef[]> }> {
   const lock = readLock(manifest);
   const problems: Problem[] = [];
+  const toolsByServer: Record<string, ToolDef[]> = {};
   for (const [name, config] of Object.entries(manifest.servers)) {
     const launch = launchProblem(lock, name, config, manifest.dir);
     if (launch) { problems.push(launch); continue; } // never start an unapproved or mutated launch
     const live = await liveTools(config, manifest.dir, serverIntegrity(lock, name));
+    toolsByServer[name] = live;
     problems.push(...checkAll(lock, name, live));
     for (const tool of Object.keys(lock.servers[name].tools))
       if (!live.some((t) => t.name === tool)) problems.push({ rule: "lock.tool-removed", tool, message: "pinned tool is gone" });
   }
-  return problems;
+  return { problems, toolsByServer };
+}
+
+export async function verify(manifest: Manifest): Promise<Problem[]> {
+  return (await verifyWithTools(manifest)).problems;
 }

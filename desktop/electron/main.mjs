@@ -1,11 +1,13 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, session, Tray } from "electron";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DesktopIpcDispatcher } from "./ipc-dispatcher.mjs";
+import { DesktopIpcDispatcher, IpcDispatchError } from "./ipc-dispatcher.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const indexPath = resolve(__dirname, "..", "ui", "index.html");
+const trustedIndexUrl = pathToFileURL(indexPath).href;
 
 function getArgValue(prefix) {
   const match = process.argv.find((a) => a.startsWith(prefix));
@@ -105,22 +107,39 @@ async function reinitBackend() {
   });
 }
 
+function assertTrustedIpcSender(event) {
+  const frameUrl = typeof event?.senderFrame?.url === "string" ? event.senderFrame.url.split("#")[0] : "";
+  const isMain = Boolean(
+    mainWindow &&
+      !mainWindow.isDestroyed() &&
+      event?.sender === mainWindow.webContents &&
+      event?.senderFrame === event.sender.mainFrame &&
+      frameUrl === trustedIndexUrl,
+  );
+  if (!isMain) {
+    throw new IpcDispatchError("UNAUTHORIZED_IPC_SENDER", "IPC request rejected: untrusted sender frame");
+  }
+}
+
 function registerIpcHandlers() {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
-  ipcMain.handle("pincullis:status", async () => {
+  ipcMain.handle("pincullis:status", async (event) => {
+    assertTrustedIpcSender(event);
     return dispatcher.getStatus();
   });
 
-  ipcMain.handle("pincullis:reinitialize", async () => {
+  ipcMain.handle("pincullis:reinitialize", async (event) => {
+    assertTrustedIpcSender(event);
     if (isQuitting) {
       throw new Error("BACKEND_SHUTTING_DOWN: Pincullis Desktop is shutting down");
     }
     return reinitBackend();
   });
 
-  ipcMain.handle("pincullis:invoke", async (_event, method, params) => {
+  ipcMain.handle("pincullis:invoke", async (event, method, params) => {
+    assertTrustedIpcSender(event);
     return dispatcher.dispatch(method, params);
   });
 }
@@ -158,16 +177,27 @@ function createWindow({ hidden = false } = {}) {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
     },
   });
   mainWindow = win;
 
-  // Block unexpected navigations and popup windows to non-local origins.
+  // Block unexpected navigations, redirects, webviews, and popup windows.
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith("file://")) {
+    if (url.split("#")[0] !== trustedIndexUrl) {
       event.preventDefault();
     }
+  });
+  win.webContents.on("will-redirect", (event, url) => {
+    if (url.split("#")[0] !== trustedIndexUrl) {
+      event.preventDefault();
+    }
+  });
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
   });
 
   win.on("close", (event) => {
@@ -191,7 +221,6 @@ function createWindow({ hidden = false } = {}) {
     }
   });
 
-  const indexPath = resolve(__dirname, "..", "ui", "index.html");
   return win.loadFile(indexPath);
 }
 
@@ -455,6 +484,7 @@ async function runSmokeTest() {
             ["runSkillCommand", () => api.invoke("runSkillCommand", { command: "status" })],
             ["checkVersionCompatibility", () => api.invoke("checkVersionCompatibility", {})],
             ["getInterceptionCenter", () => api.invoke("getInterceptionCenter")],
+            ["reconcileRegistry", () => api.invoke("reconcileRegistry")],
           ];
           for (const [name, fn] of calls) {
             try {
@@ -464,6 +494,22 @@ async function runSmokeTest() {
               results[name] = { ok: false, error: e && e.message ? e.message : String(e) };
             }
           }
+          // Verify security invariants in live packaged renderer.
+          const hasCspMeta = Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy"]'));
+          const sandboxIsolated = typeof window.require === "undefined" && typeof window.process === "undefined";
+          let unknownRejected = false;
+          try { await api.invoke("execArbitraryShell", { cmd: "id" }); }
+          catch (e) { unknownRejected = /METHOD_NOT_ALLOWED/.test(e && e.message ? e.message : String(e)); }
+          let oversizedRejected = false;
+          try { await api.invoke("getSecurityEvents", { search: "a".repeat(1200000) }); }
+          catch (e) { oversizedRejected = /PAYLOAD_TOO_LARGE/.test(e && e.message ? e.message : String(e)); }
+          var securityAudit = {
+            ok: hasCspMeta && sandboxIsolated && unknownRejected && oversizedRejected,
+            hasCspMeta,
+            sandboxIsolated,
+            unknownRejected,
+            oversizedRejected,
+          };
           // Click through every navigation section to verify zero null dispatch errors.
           const navBtns = [...document.querySelectorAll("#nav [data-view]")];
           for (const btn of navBtns) {
@@ -512,6 +558,7 @@ async function runSmokeTest() {
           navCount: document.querySelectorAll("#nav [data-view]").length,
           results,
           typingTest,
+          securityAudit: typeof securityAudit !== "undefined" ? securityAudit : { ok: false },
           bodyText: document.body.innerText.slice(0, 4000),
         };
       })()`,
@@ -524,9 +571,11 @@ async function runSmokeTest() {
     report.navSectionCount = Number(probe?.navCount ?? 0);
     report.rendererIpcAudit = probe?.results ?? {};
     report.typingTest = probe?.typingTest ?? {};
+    report.securityAudit = probe?.securityAudit ?? { ok: false };
 
     const ipcFailed = Object.entries(report.rendererIpcAudit).filter(([, v]) => !v?.ok);
     const typingFailed = !report.typingTest?.serversSearch?.ok || !report.typingTest?.eventsSearch?.ok;
+    const secAuditFailed = !report.securityAudit?.ok;
     const hasNullDispatch =
       /Cannot read properties of null.*dispatch/i.test(String(probe?.bodyText ?? "")) ||
       rendererConsoleErrors.some((m) => /Cannot read properties of null.*dispatch/i.test(m));
@@ -536,6 +585,9 @@ async function runSmokeTest() {
     }
     if (typingFailed) {
       report.errors.push(`Continuous typing test failed: ${JSON.stringify(report.typingTest)}`);
+    }
+    if (secAuditFailed) {
+      report.errors.push(`Renderer security audit failed: ${JSON.stringify(report.securityAudit)}`);
     }
     if (hasNullDispatch) {
       report.errors.push("Detected null dispatch error in renderer output or console");
@@ -554,6 +606,7 @@ async function runSmokeTest() {
       report.navSectionCount === 15 &&
       ipcFailed.length === 0 &&
       !typingFailed &&
+      !secAuditFailed &&
       !hasNullDispatch &&
       rendererConsoleErrors.length === 0 &&
       report.errors.length === 0;
@@ -584,6 +637,10 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // Deny all browser permission requests/checks by default.
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+
     // Always register IPC handlers BEFORE creating any BrowserWindow so renderer
     // calls receive structured BACKEND_NOT_READY/BACKEND_INIT_FAILED errors instead
     // of missing-handler or null-dispatch crashes.

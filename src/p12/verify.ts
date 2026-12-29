@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { launchProblem, readLock, verify } from "../lock.js";
+import { launchProblem, readLock, verifyWithTools } from "../lock.js";
+import type { ToolDef } from "../pin.js";
 import { loadManifest, type Manifest } from "../manifest.js";
 import { decide } from "../policy.js";
 import { staticUnpinnedReason } from "../scan.js";
@@ -287,15 +288,20 @@ export async function verifyServerProtection(opts: VerifyServerOptions): Promise
   // 8. Live tool-definition verification against upstream server
   let liveChecked = false;
   let liveOk = false;
+  let liveTools: ToolDef[] | undefined;
   if (live && manifest && lockOk) {
     let timer: NodeJS.Timeout | undefined;
     try {
-      const problems = await Promise.race([
-        verify(manifest),
+      const result = await Promise.race([
+        verifyWithTools(manifest),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`live verification timed out after ${timeoutMs}ms`)), timeoutMs);
         }),
       ]);
+      const problems = result.problems;
+      if (manifestServerName && Array.isArray(result.toolsByServer[manifestServerName])) {
+        liveTools = result.toolsByServer[manifestServerName];
+      }
       liveChecked = true;
       if (problems.length === 0) {
         liveOk = true;
@@ -369,5 +375,6 @@ export async function verifyServerProtection(opts: VerifyServerOptions): Promise
     liveChecked,
     checks,
     notChecked,
+    ...(liveTools ? { liveTools } : {}),
   };
 }

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { manifestSchema } from "../manifest.js";
@@ -141,9 +141,9 @@ export function importMcpConfiguration(
       throw new DesktopBackendError("IMPORT_NOT_FOUND", "import.missing-file", `configuration file not found: ${sourcePath}`);
     }
     try {
-      raw = readFileSync(sourcePath, "utf8");
+      raw = safeReadFileNoFollow(sourcePath, { allowDarwinSystemRoots: true, maxBytes: 5 * 1024 * 1024 });
     } catch (e) {
-      throw new DesktopBackendError("IMPORT_READ_FAILED", "import.unreadable", `cannot read configuration file: ${e instanceof Error ? e.message : String(e)}`);
+      throw new DesktopBackendError("IMPORT_READ_FAILED", "import.unreadable", `cannot read configuration file safely: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   if (!raw || raw.trim().length === 0) {
@@ -358,12 +358,16 @@ export class DesktopStateStore {
       const lastVerificationByServer = isPlainObject(parsed.lastVerificationByServer)
         ? (parsed.lastVerificationByServer as DesktopState["lastVerificationByServer"])
         : {};
+      const lastVerifiedToolsByServer = isPlainObject(parsed.lastVerifiedToolsByServer)
+        ? (parsed.lastVerifiedToolsByServer as DesktopState["lastVerifiedToolsByServer"])
+        : {};
       return {
         schemaVersion: 1,
         settings,
         customAgents: customAgents as DesktopState["customAgents"],
         manualServers,
         lastVerificationByServer,
+        lastVerifiedToolsByServer,
         lastDiscoveryAt: typeof parsed.lastDiscoveryAt === "string" ? parsed.lastDiscoveryAt : undefined,
         emergencyShutdown: Boolean(parsed.emergencyShutdown),
         emergencyReason: typeof parsed.emergencyReason === "string" ? parsed.emergencyReason : undefined,

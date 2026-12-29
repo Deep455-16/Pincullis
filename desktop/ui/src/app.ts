@@ -57,6 +57,8 @@ interface RegistryIntegration {
   externalChangeDetected: boolean;
   lastSyncedAt?: string;
   lastError?: string;
+  driftDetails?: string[];
+  baselineEstablishedAt?: string;
 }
 
 interface RegistryData {
@@ -420,6 +422,9 @@ function statusBadge(status: string): string {
   if (["UNPROTECTED", "FAIL", "HIGH", "CRITICAL", "BLOCK", "BLOCKED", "CRASHED", "ERROR", "CONFLICT", "DENIED", "EXPOSED", "FAILED", "TIMEOUT", "INVALID", "EMERGENCY-LOCKDOWN", "STOPPED", "MODIFIED", "REQUIRES_REAPPROVAL"].includes(s)) {
     return `<span class="badge badge-danger"><span aria-hidden="true">✕</span> ${esc(s)}</span>`;
   }
+  if (["NOT-APPLICABLE", "UNSUPPORTED", "UNKNOWN"].includes(s)) {
+    return `<span class="badge badge-unknown"><span aria-hidden="true">?</span> ${esc(s)}</span>`;
+  }
   return `<span class="badge badge-unknown"><span aria-hidden="true">?</span> ${esc(s)}</span>`;
 }
 
@@ -450,7 +455,7 @@ function openModal(title: string, bodyHtml: string, footerHtml: string): HTMLEle
   root.innerHTML = `
     <div class="modal" role="document">
       <div class="card-header">
-        <h2 id="modal-title" class="card-title" style="font-size:17px">${esc(title)}</h2>
+        <h2 id="modal-title" class="card-title title-md">${esc(title)}</h2>
         <button class="btn btn-ghost btn-sm" id="modal-close-x" type="button" aria-label="Close dialog">Close</button>
       </div>
       <div>${bodyHtml}</div>
@@ -512,7 +517,7 @@ function showLifecycleOverlay(st: IpcLifecycleStatus): void {
   overlay.innerHTML = `
     <div class="lifecycle-card">
       <div class="card-header">
-        <h2 id="lifecycle-title" class="card-title" style="font-size:18px">${isInit ? "Initializing Pincullis Security Backend" : "Security Backend Unavailable (Fail-Closed)"}</h2>
+        <h2 id="lifecycle-title" class="card-title title-lg">${isInit ? "Initializing Pincullis Security Backend" : "Security Backend Unavailable (Fail-Closed)"}</h2>
         ${statusBadge(st.state)}
       </div>
       <p>${isInit
@@ -738,7 +743,7 @@ async function renderOverview(body: HTMLElement): Promise<void> {
           <h2 class="card-title">Recent Activity ${statusBadge(ov.gatewayHealthy ? "LIVE" : "DEGRADED")}</h2>
           <button class="btn btn-ghost btn-sm" data-nav="events" type="button">View All →</button>
         </div>
-        ${events.events.length === 0 ? `<div class="empty-state" style="padding:20px">No live security events recorded yet. Connect an IDE or run a verification to populate real gateway events.</div>` : `
+        ${events.events.length === 0 ? `<div class="empty-state pad-20">No live security events recorded yet. Connect an IDE or run a verification to populate real gateway events.</div>` : `
           <div class="timeline">${events.events.slice(0, 4).map((e) => `
             <div class="timeline-row">
               <span class="timeline-dot ${e.decision === "block" ? "dot-danger" : e.severity === "medium" || e.severity === "low" ? "dot-warn" : "dot-ok"}" aria-hidden="true"></span>
@@ -752,7 +757,7 @@ async function renderOverview(body: HTMLElement): Promise<void> {
         <h2 class="card-title">Protection Status</h2>
         <div class="protection-center">
           <div class="shield-ring ${ringClass}">${svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>', 30)}</div>
-          <div style="font-size:17px;font-weight:700">${esc(protHeading)}</div>
+          <div class="prot-heading">${esc(protHeading)}</div>
           <div class="stat-foot">${ov.protectedServers} of ${ov.mcpServerCount} integration(s) verified through Pincullis Gateway v${esc(ov.version)}.</div>
           <button class="btn btn-sm" data-nav="gates" type="button">View Protection Details →</button>
         </div>
@@ -772,21 +777,21 @@ async function renderOverview(body: HTMLElement): Promise<void> {
 
     <div class="pillars-grid-4">
       <div class="pillar-card">
-        <div class="pillar-head"><span class="kpi-well-green" style="display:inline-flex">${ICONS.shieldCheck}</span> Real-Time Protection</div>
+        <div class="pillar-head"><span class="kpi-well-green inline-flex">${ICONS.shieldCheck}</span> Real-Time Protection</div>
         <p class="pillar-desc">Intercept and block policy violations immediately before upstream execution.</p>
       </div>
       <div class="pillar-card">
-        <div class="pillar-head"><span class="kpi-well-purple" style="display:inline-flex">${ICONS.cube}</span> Tool-Definition Pinning</div>
+        <div class="pillar-head"><span class="kpi-well-purple inline-flex">${ICONS.cube}</span> Tool-Definition Pinning</div>
         <p class="pillar-desc">Detect and block modified MCP tools via SHA-256 hashes until reapproved.</p>
         <div>${statusBadge(ic.counts.modifiedToolCount > 0 ? "MODIFIED" : "ENABLED")}</div>
       </div>
       <div class="pillar-card">
-        <div class="pillar-head"><span class="kpi-well-cyan" style="display:inline-flex">${ICONS.lock}</span> Deny-by-Default</div>
+        <div class="pillar-head"><span class="kpi-well-cyan inline-flex">${ICONS.lock}</span> Deny-by-Default</div>
         <p class="pillar-desc">Explicit allowlists for paths, hosts, arguments, responses, and env vars.</p>
         <div>${statusBadge("ENFORCED")}</div>
       </div>
       <div class="pillar-card">
-        <div class="pillar-head"><span class="kpi-well-amber" style="display:inline-flex">${ICONS.chart}</span> Complete Visibility</div>
+        <div class="pillar-head"><span class="kpi-well-amber inline-flex">${ICONS.chart}</span> Complete Visibility</div>
         <p class="pillar-desc">Monitor, audit (HMAC hash chain), and investigate every MCP decision.</p>
         <div>${statusBadge(ov.auditHealthy ? "HEALTHY" : "DEGRADED")}</div>
       </div>
@@ -900,7 +905,7 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
         ${!activeAgent ? `<div class="empty-state">No IDE/agent adapters discovered yet.</div>` : `
           <div class="card-header">
             <div>
-              <h2 class="card-title" style="font-size:17px">${esc(activeAgent.displayName)}</h2>
+              <h2 class="card-title title-md">${esc(activeAgent.displayName)}</h2>
               <div class="stat-foot">${esc(activeAgent.installEvidence)} · Format: <code>${esc(activeAgent.configFormat)}</code></div>
             </div>
             ${statusBadge(activeAgent.protectedCount > 0 ? "PROTECTED" : activeAgent.installed ? "DETECTED" : "UNKNOWN")}
@@ -923,14 +928,20 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
       </div>
     </div>
   `;
-  document.getElementById("ws-discover")?.addEventListener("click", async () => { await callBackend("discoverAgents", {}); toast("Rediscovery complete."); void renderView(); });
-  document.getElementById("ws-verify")?.addEventListener("click", async () => { await callBackend("verifyProtection", { live: false }); toast("Connection verification updated."); void renderView(); });
+  document.getElementById("ws-discover")?.addEventListener("click", async () => {
+    try { await callBackend("discoverAgents", {}); toast("Rediscovery complete."); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
+  document.getElementById("ws-verify")?.addEventListener("click", async () => {
+    try { await callBackend("verifyProtection", { live: false }); toast("Connection verification updated."); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
   body.querySelectorAll("[data-ws-agent]").forEach((btn) => btn.addEventListener("click", () => { selectedWorkspaceAgentId = btn.getAttribute("data-ws-agent")!; void renderWorkspace(body); }));
   body.querySelectorAll("[data-ws-srv]").forEach((btn) => btn.addEventListener("click", () => { selectedServerDetailId = btn.getAttribute("data-ws-srv")!; navigate("servers"); }));
 }
 
 async function renderEnvironments(body: HTMLElement): Promise<void> {
-  setHeader("environments", `<button class="btn" id="env-detect" type="button">Check Sync Conflicts</button><button class="btn btn-primary" id="env-custom" type="button">Add Custom IDE</button>`);
+  setHeader("environments", `<button class="btn" id="env-reconcile" type="button">Reconcile Registry</button><button class="btn" id="env-detect" type="button">Check Sync Conflicts</button><button class="btn btn-primary" id="env-custom" type="button">Add Custom IDE</button>`);
   const [agents, reg] = await Promise.all([callBackend<AgentData[]>("listAgents"), callBackend<RegistryData>("getRegistry")]);
   if (currentView !== "environments") return;
   body.innerHTML = `
@@ -947,12 +958,22 @@ async function renderEnvironments(body: HTMLElement): Promise<void> {
       <div class="card-header"><h2 class="card-title">Centralized IDE Sync Registry (v${reg.configVersion})</h2><button class="btn btn-sm btn-primary" id="reg-sync-all" type="button">Sync All</button></div>
       ${reg.integrations.length === 0 ? `<div class="stat-foot">No centralized integrations assigned yet. Assign servers in <strong>MCP Server Registry</strong>.</div>` : `
         <div class="table-wrap"><table><thead><tr><th>Server</th><th>Agent</th><th>Config Path</th><th>Sync Status</th><th>Actions</th></tr></thead><tbody>
-        ${reg.integrations.map((i) => `<tr><td>${esc(i.serverName)}</td><td>${esc(i.agentId)}</td><td><code>${esc(i.configPath)}</code></td><td>${statusBadge(i.syncStatus)}<div class="stat-foot">${esc(i.lastError ?? i.lastSyncedAt ?? "")}</div></td>
+        ${reg.integrations.map((i) => `<tr><td>${esc(i.serverName)}</td><td>${esc(i.agentId)}</td><td><code>${esc(i.configPath)}</code></td><td>${statusBadge(i.syncStatus)}<div class="stat-foot">${esc(i.lastError ?? i.lastSyncedAt ?? i.baselineEstablishedAt ?? "")}${i.driftDetails && i.driftDetails.length ? ` · [${esc(i.driftDetails.join(", "))}]` : ""}</div></td>
           <td><div class="row-actions">${i.externalChangeDetected ? `<button class="btn btn-sm btn-danger" data-resolve="${esc(i.integrationId)}" type="button">Resolve Conflict</button>` : `<button class="btn btn-sm" data-sync="${esc(i.integrationId)}" type="button">Sync</button>`}<button class="btn btn-sm btn-danger" data-unassign="${esc(i.integrationId)}" type="button">Remove</button></div></td></tr>`).join("")}
         </tbody></table></div>`}
     </div>
   `;
-  document.getElementById("env-detect")?.addEventListener("click", async () => { await callBackend("detectExternalChanges"); toast("External change check complete."); void renderView(); });
+  document.getElementById("env-reconcile")?.addEventListener("click", async () => {
+    try {
+      const res = await callBackend<{ importedServers: number; importedIntegrations: number }>("reconcileRegistry");
+      toast(`Registry reconciled: +${res.importedServers} server(s), +${res.importedIntegrations} baseline(s).`);
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
+  document.getElementById("env-detect")?.addEventListener("click", async () => {
+    try { await callBackend("detectExternalChanges"); toast("External change check complete."); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
   document.getElementById("env-custom")?.addEventListener("click", openCustomAgentModal);
   document.getElementById("reg-sync-all")?.addEventListener("click", async () => {
     try { await callBackend("syncAllIntegrations", { confirm: true }); toast("Synced all non-conflicting integrations."); void renderView(); }
@@ -972,7 +993,10 @@ async function renderEnvironments(body: HTMLElement): Promise<void> {
       <button class="btn" id="res-keep" type="button">Keep External</button>
       <button class="btn" id="res-bak" type="button">Restore Backup</button>
       <button class="btn btn-primary" id="res-over" type="button">Apply Pincullis</button>`);
-    const doRes = async (resolution: string) => { await callBackend("resolveSyncConflict", { integrationId: id, resolution, confirm: true }); closeModal(); toast(`Resolved conflict: ${resolution}`); void renderView(); };
+    const doRes = async (resolution: string) => {
+      try { await callBackend("resolveSyncConflict", { integrationId: id, resolution, confirm: true }); closeModal(); toast(`Resolved conflict: ${resolution}`); void renderView(); }
+      catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+    };
     modal.querySelector("#res-keep")?.addEventListener("click", () => void doRes("keep-external"));
     modal.querySelector("#res-bak")?.addEventListener("click", () => void doRes("restore-backup"));
     modal.querySelector("#res-over")?.addEventListener("click", () => void doRes("overwrite-with-pincullis"));
@@ -1073,7 +1097,7 @@ async function renderServerDetailsPanel(container: HTMLElement, serverId: string
       <div class="details-panel">
         <div class="card-header">
           <div>
-            <h2 class="card-title" style="font-size:16px">Server Details: ${esc(srv.name)}</h2>
+            <h2 class="card-title title-sm">Server Details: ${esc(srv.name)}</h2>
             <div class="stat-foot">${esc(srv.category)} · ${esc(srv.transport)} · Identity Hash: <code>${esc(pins.serverIdentityHash.slice(0, 12))}</code></div>
           </div>
           <div class="row-actions">${statusBadge(inspection.overallRisk)}<button class="btn btn-sm" id="sd-close" type="button">Close Details</button></div>
@@ -1167,8 +1191,10 @@ async function refreshServersTableOnly(): Promise<void> {
         const modal = openModal(`Activate Protection: ${srv.name}`, `<pre class="code-block">${esc(prev.diff)}</pre>`, `<button class="btn" id="p-c" type="button">Cancel</button><button class="btn btn-primary" id="p-ok" type="button">Confirm & Protect</button>`);
         modal.querySelector("#p-c")?.addEventListener("click", closeModal);
         modal.querySelector("#p-ok")?.addEventListener("click", async () => {
-          await callBackend("activateProtection", { configPath: srv.configPath, serverName: srv.name, manifestPath: srv.manifestPath, lock: true, confirm: true });
-          closeModal(); toast(`Protected ${srv.name}.`); await refreshServersTableOnly();
+          try {
+            await callBackend("activateProtection", { configPath: srv.configPath, serverName: srv.name, manifestPath: srv.manifestPath, lock: true, confirm: true });
+            closeModal(); toast(`Protected ${srv.name}.`); await refreshServersTableOnly();
+          } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
         });
       } else if (act === "restore") {
         await callBackend("deactivateProtection", { configPath: srv.configPath, serverName: srv.name, confirm: true });
@@ -1182,8 +1208,8 @@ async function renderServers(body: HTMLElement): Promise<void> {
   setHeader("servers", `<button class="btn" id="srv-import" type="button">Import Config</button><button class="btn btn-primary" id="srv-add" type="button">Add MCP Server</button>`);
   body.innerHTML = `
     <div class="toolbar">
-      <input id="srv-search" class="input" aria-label="Search MCP servers" style="max-width:280px" placeholder="Search servers..." value="${esc(serverSearch)}">
-      <select id="srv-cat" class="select" aria-label="Filter by category" style="max-width:190px">${CATEGORIES.map((c) => `<option value="${c}" ${c === serverFilterCategory ? "selected" : ""}>${c}</option>`).join("")}</select>
+      <input id="srv-search" class="input w-280" aria-label="Search MCP servers" placeholder="Search servers..." value="${esc(serverSearch)}">
+      <select id="srv-cat" class="select w-190" aria-label="Filter by category">${CATEGORIES.map((c) => `<option value="${c}" ${c === serverFilterCategory ? "selected" : ""}>${c}</option>`).join("")}</select>
     </div>
     <div id="srv-table-container"><div class="stat-foot">Loading MCP servers...</div></div>
     <div id="srv-details-container"></div>
@@ -1232,31 +1258,35 @@ async function renderPolicies(body: HTMLElement): Promise<void> {
       </div>
       <div class="notice"><strong>Policy Presets & Response Inspection:</strong> Strict, Balanced, and Read-only presets automatically enable <code>response_inspection: { mode: "redact" }</code> to scrub secrets and BiDi overrides from upstream responses, plus lexical SQL / semantic checks where supported.</div>
       <div class="field"><label for="pol-m">Manifest Path</label><input id="pol-m" class="input mono" value="${esc(policyState.manifestPath)}"></div>
-      <div class="field"><label for="pol-y">Advanced Manifest YAML</label><textarea id="pol-y" class="textarea mono" style="min-height:200px">${esc(policyState.yaml)}</textarea></div>
+      <div class="field"><label for="pol-y">Advanced Manifest YAML</label><textarea id="pol-y" class="textarea mono ta-tall">${esc(policyState.yaml)}</textarea></div>
       <div class="row-actions"><button class="btn" id="pol-val" type="button">Validate</button><button class="btn btn-primary" id="pol-save" type="button">Save Policy</button></div>
       <div id="pol-res"></div>
     </div>
     <div class="card"><h2 class="card-title">Policy History & Rollback</h2>${history.length === 0 ? `<div class="stat-foot">No snapshots yet.</div>` : history.map((h) => `<div class="toolbar"><code>${esc(h.snapshotId)}</code> <span>${esc(h.reason)}</span> <button class="btn btn-sm" data-rb="${esc(h.snapshotId)}" type="button">Rollback</button></div>`).join("")}</div>
   `;
   document.getElementById("pol-gen")?.addEventListener("click", async () => {
-    const srv = cachedServers.find((x) => x.id === (document.getElementById("pol-s") as HTMLSelectElement).value);
-    if (!srv) return;
-    policyState.preset = (document.getElementById("pol-p") as HTMLSelectElement).value;
-    const gen = await callBackend<GeneratedPolicy>("generatePolicy", { serverName: srv.name, command: srv.upstreamCommand ?? srv.command ?? "npx", args: srv.upstreamArgs ?? srv.args ?? [], envAllow: srv.envKeys, category: srv.category, preset: policyState.preset, tools: srv.tools });
-    policyState.generated = gen; policyState.yaml = gen.yaml; toast("Policy generated."); void renderView();
+    try {
+      const srv = cachedServers.find((x) => x.id === (document.getElementById("pol-s") as HTMLSelectElement).value);
+      if (!srv) return;
+      policyState.preset = (document.getElementById("pol-p") as HTMLSelectElement).value;
+      const gen = await callBackend<GeneratedPolicy>("generatePolicy", { serverName: srv.name, command: srv.upstreamCommand ?? srv.command ?? "npx", args: srv.upstreamArgs ?? srv.args ?? [], envAllow: srv.envKeys, category: srv.category, preset: policyState.preset, tools: srv.tools });
+      policyState.generated = gen; policyState.yaml = gen.yaml; toast("Policy generated."); void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   });
   document.getElementById("pol-val")?.addEventListener("click", async () => {
-    const yaml = (document.getElementById("pol-y") as HTMLTextAreaElement).value;
-    const res = await callBackend<GeneratedPolicy["validation"]>("validatePolicy", { yaml });
-    document.getElementById("pol-res")!.innerHTML = `<div class="notice ${res.valid ? "notice-ok" : "notice-danger"}">${statusBadge(res.valid ? "OK" : "FAIL")} ${res.schemaErrors.map(esc).join("; ")} ${res.conflicts.map((c) => `${esc(c.rule)}: ${esc(c.message)}`).join("; ")}</div>`;
+    try {
+      const yaml = (document.getElementById("pol-y") as HTMLTextAreaElement).value;
+      const res = await callBackend<GeneratedPolicy["validation"]>("validatePolicy", { yaml });
+      document.getElementById("pol-res")!.innerHTML = `<div class="notice ${res.valid ? "notice-ok" : "notice-danger"}">${statusBadge(res.valid ? "OK" : "FAIL")} ${res.schemaErrors.map(esc).join("; ")} ${res.conflicts.map((c) => `${esc(c.rule)}: ${esc(c.message)}`).join("; ")}</div>`;
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   });
   document.getElementById("pol-save")?.addEventListener("click", async () => {
     try { await callBackend("savePolicy", { manifestPath: (document.getElementById("pol-m") as HTMLInputElement).value.trim(), yaml: (document.getElementById("pol-y") as HTMLTextAreaElement).value, preset: policyState.preset }); toast("Saved with snapshot backup."); void renderView(); }
     catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   });
   body.querySelectorAll("[data-rb]").forEach((btn) => btn.addEventListener("click", async () => {
-    await callBackend("rollbackPolicy", { manifestPath: policyState.manifestPath, snapshotId: btn.getAttribute("data-rb") });
-    toast("Rolled back policy."); void renderView();
+    try { await callBackend("rollbackPolicy", { manifestPath: policyState.manifestPath, snapshotId: btn.getAttribute("data-rb") }); toast("Rolled back policy."); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   }));
 }
 
@@ -1293,7 +1323,10 @@ async function renderGates(body: HTMLElement): Promise<void> {
     </div>
   `;
   document.getElementById("gt-reval")?.addEventListener("click", () => void renderView());
-  document.getElementById("gt-verify-all")?.addEventListener("click", async () => { await callBackend("verifyProtection", { live: false }); toast("Re-verified all integrations."); void renderView(); });
+  document.getElementById("gt-verify-all")?.addEventListener("click", async () => {
+    try { await callBackend("verifyProtection", { live: false }); toast("Re-verified all integrations."); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
   body.querySelectorAll("[data-gact]").forEach((btn) => btn.addEventListener("click", async () => {
     const act = btn.getAttribute("data-gact");
     const sid = btn.getAttribute("data-sid")!;
@@ -1332,7 +1365,10 @@ async function renderGateway(body: HTMLElement): Promise<void> {
       <div class="stat-foot">${bypass.residualRisks.map((r) => `• ${esc(r)}`).join("<br>")}</div>
     </div>
   `;
-  document.getElementById("gw-tog")?.addEventListener("click", async () => { await callBackend(gw.monitorActive ? "stopGatewayMonitor" : "startGatewayMonitor"); void renderView(); });
+  document.getElementById("gw-tog")?.addEventListener("click", async () => {
+    try { await callBackend(gw.monitorActive ? "stopGatewayMonitor" : "startGatewayMonitor"); void renderView(); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
 }
 
 async function renderApprovals(body: HTMLElement): Promise<void> {
@@ -1379,8 +1415,8 @@ async function renderEvents(body: HTMLElement): Promise<void> {
   setHeader("events", `<button class="btn" id="ev-ref" type="button">Refresh</button>`);
   body.innerHTML = `
     <div class="toolbar">
-      <input id="ev-q" class="input" aria-label="Search security events" style="max-width:280px" placeholder="Search events..." value="${esc(eventFilter.search)}">
-      <select id="ev-sev" class="select" aria-label="Filter by severity" style="max-width:170px">
+      <input id="ev-q" class="input w-280" aria-label="Search security events" placeholder="Search events..." value="${esc(eventFilter.search)}">
+      <select id="ev-sev" class="select w-170" aria-label="Filter by severity">
         <option value="">All severities</option>
         ${["info", "low", "medium", "high", "critical"].map((s) => `<option value="${s}" ${eventFilter.severity === s ? "selected" : ""}>${s}</option>`).join("")}
       </select>
@@ -1422,8 +1458,10 @@ async function renderAudit(body: HTMLElement): Promise<void> {
     const modal = openModal("Export Evidence Bundle", `<div class="field"><label for="ex-p">Output Path</label><input id="ex-p" class="input mono" placeholder="/abs/path/evidence.json"></div>`, `<button class="btn" id="ex-c" type="button">Cancel</button><button class="btn btn-primary" id="ex-g" type="button">Export</button>`);
     modal.querySelector("#ex-c")?.addEventListener("click", closeModal);
     modal.querySelector("#ex-g")?.addEventListener("click", async () => {
-      await callBackend("exportEvidence", { outputPath: (modal.querySelector("#ex-p") as HTMLInputElement).value.trim(), format: "json", runSuite: false });
-      closeModal(); toast("Exported sanitized evidence bundle.");
+      try {
+        await callBackend("exportEvidence", { outputPath: (modal.querySelector("#ex-p") as HTMLInputElement).value.trim(), format: "json", runSuite: false });
+        closeModal(); toast("Exported sanitized evidence bundle.");
+      } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
     });
   });
 }
@@ -1466,9 +1504,11 @@ async function renderDiagnostics(body: HTMLElement): Promise<void> {
   `;
   document.getElementById("dg-ref")?.addEventListener("click", () => void renderView());
   document.getElementById("dg-reinit")?.addEventListener("click", async () => {
-    const next = await reinitializeBackend();
-    toast(`Backend reinitialized (${next.state}).`);
-    void renderView();
+    try {
+      const next = await reinitializeBackend();
+      toast(`Backend reinitialized (${next.state}).`);
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   });
   body.querySelectorAll("[data-rec]").forEach((btn) => btn.addEventListener("click", async () => {
     const action = btn.getAttribute("data-rec")!;
@@ -1500,7 +1540,7 @@ async function renderSkills(body: HTMLElement): Promise<void> {
     <div class="skill-chat-shell">
       <div class="skill-chat-header">
         <div class="row-actions">
-          <span class="hero-shield-sm" style="width:32px;height:32px">${ICONS.shieldCheck}</span>
+          <span class="hero-shield-sm icon-32">${ICONS.shieldCheck}</span>
           <div>
             <strong>Pincullis Skill</strong> <span class="badge badge-ok">✓ Shared Gateway Only</span>
             <div class="stat-foot">v${esc(st.packageVersion)} · Engine v${esc(st.compatibility.engineVersion)} · Not an MCP server · Installed: ${st.installedCount}/${st.hosts.length}</div>
@@ -1518,7 +1558,7 @@ async function renderSkills(body: HTMLElement): Promise<void> {
           <div class="skill-change-callout">
             <strong>${esc(firstModified.status === "MODIFIED" ? "Tool changed since approval" : "Tool awaiting approval")}:</strong>
             <code>${esc(firstModified.serverName)}.${esc(firstModified.toolName)}</code> — ${esc(firstModified.explanation)}
-            <div class="row-actions" style="margin-top:8px">
+            <div class="row-actions mt-8">
               <button class="btn btn-sm" id="sk-review" type="button">Review Changes</button>
               <button class="btn btn-sm" id="sk-details" type="button">View Details</button>
               <button class="btn btn-sm btn-primary" id="sk-approve" type="button">Approve Update</button>
@@ -1728,7 +1768,7 @@ async function openWizard(): Promise<void> {
   wizardStep = 0;
   const draw = () => {
     const pills = WIZARD_STEPS.map((l, i) => `<span class="step-pill ${i === wizardStep ? "current" : i < wizardStep ? "done" : ""}">${i + 1}. ${esc(l)}</span>`).join("");
-    const modal = openModal(`Setup Wizard (${wizardStep + 1}/9): ${WIZARD_STEPS[wizardStep]}`, `<div class="stepper">${pills}</div><p class="stat-foot" style="margin-top:12px">Step ${wizardStep + 1} guides you safely without modifying any external configuration silently.</p>`, `<button class="btn" id="w-x" type="button">Close</button><button class="btn" id="w-b" ${wizardStep === 0 ? "disabled" : ""} type="button">Back</button><button class="btn btn-primary" id="w-n" type="button">${wizardStep === 8 ? "Finish" : "Next"}</button>`);
+    const modal = openModal(`Setup Wizard (${wizardStep + 1}/9): ${WIZARD_STEPS[wizardStep]}`, `<div class="stepper">${pills}</div><p class="stat-foot mt-12">Step ${wizardStep + 1} guides you safely without modifying any external configuration silently.</p>`, `<button class="btn" id="w-x" type="button">Close</button><button class="btn" id="w-b" ${wizardStep === 0 ? "disabled" : ""} type="button">Back</button><button class="btn btn-primary" id="w-n" type="button">${wizardStep === 8 ? "Finish" : "Next"}</button>`);
     modal.querySelector("#w-x")?.addEventListener("click", closeModal);
     modal.querySelector("#w-b")?.addEventListener("click", () => { wizardStep = Math.max(0, wizardStep - 1); draw(); });
     modal.querySelector("#w-n")?.addEventListener("click", async () => {
@@ -1801,15 +1841,19 @@ async function init(): Promise<void> {
       const m = openModal("Clear Emergency Lockdown", `<p>Clearing lockdown resets cached verifications. You must re-verify every integration before it can return to PROTECTED.</p>`, `<button class="btn" id="ld-c" type="button">Cancel</button><button class="btn btn-primary" id="ld-ok" type="button">Clear Lockdown</button>`);
       m.querySelector("#ld-c")?.addEventListener("click", closeModal);
       m.querySelector("#ld-ok")?.addEventListener("click", async () => {
-        await callBackend("clearEmergencyShutdown", { confirm: true });
-        closeModal(); toast("Emergency lockdown cleared."); void renderView();
+        try {
+          await callBackend("clearEmergencyShutdown", { confirm: true });
+          closeModal(); toast("Emergency lockdown cleared."); void renderView();
+        } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
       });
     } else {
       const m = openModal("Emergency Shutdown (Fail-Closed Lockdown)", `<p>This immediately denies all pending approvals, stops the gateway monitor, and sets all integrations to BLOCKED until explicitly cleared.</p>`, `<button class="btn" id="ld-c" type="button">Cancel</button><button class="btn btn-danger" id="ld-ok" type="button">Activate Lockdown</button>`);
       m.querySelector("#ld-c")?.addEventListener("click", closeModal);
       m.querySelector("#ld-ok")?.addEventListener("click", async () => {
-        await callBackend("emergencyShutdown", { reason: "Manual emergency shutdown triggered from Control Center", confirm: true });
-        closeModal(); toast("Emergency lockdown ACTIVE."); void renderView();
+        try {
+          await callBackend("emergencyShutdown", { reason: "Manual emergency shutdown triggered from Control Center", confirm: true });
+          closeModal(); toast("Emergency lockdown ACTIVE."); void renderView();
+        } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
       });
     }
   });

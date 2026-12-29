@@ -458,6 +458,21 @@ tr:last-child td { border-bottom: none; }
 }
 .inline-error { color: var(--danger); font-size: 12.5px; font-weight: 600; }
 
+/* Layout utility classes (avoids inline style attributes under strict CSP) */
+.title-lg { font-size: 18px; }
+.title-md { font-size: 17px; }
+.title-sm { font-size: 16px; }
+.prot-heading { font-size: 17px; font-weight: 700; }
+.w-280 { max-width: 280px; }
+.w-190 { max-width: 190px; }
+.w-170 { max-width: 170px; }
+.ta-tall { min-height: 200px; }
+.pad-20 { padding: 20px; }
+.mt-8 { margin-top: 8px; }
+.mt-12 { margin-top: 12px; }
+.icon-32 { width: 32px; height: 32px; }
+.inline-flex { display: inline-flex; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

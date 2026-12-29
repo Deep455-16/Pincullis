@@ -173,6 +173,7 @@ export class ApprovalBroker implements ApprovalRequester {
     approvalId: string;
     decision: "approve" | "deny";
     expectedRequestHash: string;
+    expectedToolDefinitionHash?: string;
     note?: string;
   }): ApprovalRecord {
     const entry = this.pending.get(input.approvalId);
@@ -192,11 +193,34 @@ export class ApprovalBroker implements ApprovalRequester {
       );
     }
 
+    const expiresMs = Date.parse(entry.record.expiresAt);
+    if (Number.isFinite(expiresMs) && Date.now() > expiresMs) {
+      this.finalize(entry, "timeout", "approval expired before decision");
+      throw new DesktopBackendError(
+        "APPROVAL_EXPIRED",
+        "approval.timeout",
+        `approval "${input.approvalId}" has expired (default deny)`,
+      );
+    }
+
     if (entry.record.requestHash !== input.expectedRequestHash) {
       throw new DesktopBackendError(
         "APPROVAL_REQUEST_MISMATCH",
         "approval.request-mismatch",
         `approval "${input.approvalId}" request hash does not match the bound operation`,
+      );
+    }
+
+    if (
+      entry.record.toolDefinitionHash &&
+      input.expectedToolDefinitionHash &&
+      entry.record.toolDefinitionHash !== input.expectedToolDefinitionHash
+    ) {
+      this.finalize(entry, "denied", "tool definition hash changed before decision");
+      throw new DesktopBackendError(
+        "APPROVAL_TOOL_MODIFIED",
+        "approval.tool-modified",
+        `approval "${input.approvalId}" tool definition hash no longer matches`,
       );
     }
 
