@@ -904,10 +904,14 @@ export async function protect(options: ProtectOptions): Promise<ProtectResult> {
   }
 
   const finalManifestPath = manifestTarget.real;
+  const protectedEnv: Record<string, unknown> | undefined = process.versions.electron
+    ? { ...(isPlainObject(rawEntry.env) ? rawEntry.env : {}), ELECTRON_RUN_AS_NODE: "1" }
+    : (isPlainObject(rawEntry.env) ? rawEntry.env : undefined);
   const protectedEntry: Record<string, unknown> = {
     ...rawEntry,
     command: process.execPath,
     args: [cliPath, "run", "-m", finalManifestPath, "--", command, ...rawArgs],
+    ...(protectedEnv ? { env: protectedEnv } : {}),
   };
   const diff = formatServerDiff(serverName, rawEntry, protectedEntry);
 

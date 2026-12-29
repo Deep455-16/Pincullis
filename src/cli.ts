@@ -570,7 +570,7 @@ program
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);
 
-program.parseAsync().catch((e: Error) => {
+program.parseAsync(process.argv, { from: "node" }).catch((e: Error) => {
   console.error(e.message);
   process.exit(1);
 });

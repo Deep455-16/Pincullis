@@ -9,3 +9,5 @@ dist/
 desktop/node_modules/
 desktop/release/
 desktop/ui/dist/
+desktop/engine-bundle/
+desktop/package-lock.json

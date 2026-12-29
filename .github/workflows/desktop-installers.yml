@@ -3,18 +3,25 @@ name: desktop-installers
 on:
   workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
     paths:
       - "desktop/**"
       - "src/p12/**"
+      - "src/protect.ts"
+      - "src/scan.ts"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/desktop-installers.yml"
+  release:
+    types:
+      - published
 
 jobs:
   build-installers:
     name: Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -25,12 +32,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - name: Build core engine and desktop UI
+      - name: Build core engine and verify desktop configuration
         run: npm ci --engine-strict && npm run build && npm run verify:desktop
       - name: Install Electron packaging dependencies
         working-directory: desktop
         run: npm install --no-audit --no-fund
-      - name: Build macOS installers (dmg + zip)
+      - name: Build macOS installers (arm64 + x64 dmg & zip)
         if: runner.os == 'macOS'
         working-directory: desktop
         env:
@@ -41,7 +48,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
         run: npm run dist:mac
-      - name: Build Windows installers (NSIS + portable)
+      - name: Build Windows installers (x64 NSIS + portable)
         if: runner.os == 'Windows'
         working-directory: desktop
         env:
@@ -49,18 +56,175 @@ jobs:
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
         run: npm run dist:win
-      - name: Build Linux installers (AppImage + deb)
+      - name: Build Linux installers (x64 AppImage + deb)
         if: runner.os == 'Linux'
         working-directory: desktop
         run: npm run dist:linux
-      - name: Verify built installer artifacts and SHA-256 digests
+      - name: Verify built installer artifacts and generate SHA256SUMS.txt
         run: node desktop/scripts/verify-installer.mjs desktop/release
-      - name: Note signing status
+
+      - name: Real installation, zero-terminal launch & uninstall test (macOS arm64 DMG)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
-          if [ -z "${{ secrets.MAC_CSC_LINK }}" ] && [ -z "${{ secrets.WIN_CSC_LINK }}" ]; then
-            echo "UNSIGNED BUILD: code-signing secrets are not configured in repository secrets."
+          set -euo pipefail
+          DMG=$(ls desktop/release/*arm64.dmg | head -n 1)
+          MOUNT_DIR="$(mktemp -d /tmp/pincullis-dmg.XXXXXX)"
+          INSTALL_DIR="$(mktemp -d /tmp/pincullis-install.XXXXXX)"
+          STATE_DIR="$(mktemp -d /tmp/pincullis-smoke-state.XXXXXX)"
+          REPORT="$(pwd)/desktop/release/smoke-report-macos-arm64.json"
+          cleanup() {
+            hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+            rm -rf "$MOUNT_DIR" "$INSTALL_DIR" "$STATE_DIR"
+          }
+          trap cleanup EXIT
+          echo "Mounting $DMG..."
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+          cp -R "$MOUNT_DIR/Pincullis Desktop.app" "$INSTALL_DIR/"
+          test -x "$INSTALL_DIR/Pincullis Desktop.app/Contents/MacOS/Pincullis Desktop"
+          echo "Running packaged app smoke test with restricted PATH=/usr/bin:/bin..."
+          PATH=/usr/bin:/bin "$INSTALL_DIR/Pincullis Desktop.app/Contents/MacOS/Pincullis Desktop" \
+            --smoke-test \
+            --state-dir="$STATE_DIR" \
+            --smoke-out="$REPORT"
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!r.ok || !r.isPackaged || !r.cliSelfTestOk || !r.uiLoaded || !r.preloadBridgeReady || !r.gatewayHealthy) {
+              console.error("Smoke test assertion failed:", r);
+              process.exit(1);
+            }
+            console.log("macOS DMG install + smoke test PASSED:", r.appInfo);
+          ' "$REPORT"
+          hdiutil detach "$MOUNT_DIR"
+          rm -rf "$INSTALL_DIR/Pincullis Desktop.app"
+          test ! -e "$INSTALL_DIR/Pincullis Desktop.app"
+          echo "macOS uninstall verification PASSED."
+
+      - name: Real installation, shortcut, zero-terminal launch & uninstall test (Windows x64 NSIS + portable)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nsis = Get-ChildItem -Path "desktop/release" -Filter "*Setup*.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS Setup EXE not found in desktop/release" }
+          $installDir = "C:\pincullis-test-install"
+          $stateDir = Join-Path $env:TEMP "pincullis-smoke-win-nsis"
+          $reportPath = Join-Path (Get-Location) "desktop\release\smoke-report-windows-x64.json"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          if (Test-Path $stateDir) { Remove-Item -Recurse -Force $stateDir }
+
+          Write-Host "Installing $($nsis.Name) silently to $installDir..."
+          $instProc = Start-Process -FilePath $nsis.FullName -ArgumentList "/S", "/D=$installDir" -Wait -PassThru
+          if ($instProc.ExitCode -ne 0) { throw "NSIS installer failed with exit code $($instProc.ExitCode)" }
+
+          $appExe = Join-Path $installDir "Pincullis Desktop.exe"
+          $uninstExe = Join-Path $installDir "Uninstall Pincullis Desktop.exe"
+          if (-not (Test-Path $appExe)) { throw "Installed exe missing: $appExe" }
+          if (-not (Test-Path $uninstExe)) { throw "Uninstaller missing: $uninstExe" }
+
+          $startMenuLnk = Get-ChildItem -Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Filter "*Pincullis*.lnk" -Recurse -ErrorAction SilentlyContinue
+          if (-not $startMenuLnk) { Write-Warning "Start Menu shortcut not detected in runner profile" } else { Write-Host "Verified Start Menu shortcut: $($startMenuLnk[0].FullName)" }
+
+          Write-Host "Running packaged Windows NSIS app smoke test with restricted PATH..."
+          $oldPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          try {
+            $smokeProc = Start-Process -FilePath $appExe -ArgumentList "--smoke-test", "--state-dir=$stateDir", "--smoke-out=$reportPath" -Wait -PassThru
+          } finally {
+            $env:PATH = $oldPath
+          }
+          if ($smokeProc.ExitCode -ne 0) { throw "Windows NSIS smoke test exited with code $($smokeProc.ExitCode)" }
+          $report = Get-Content $reportPath -Raw | ConvertFrom-Json
+          if (-not ($report.ok -and $report.isPackaged -and $report.cliSelfTestOk -and $report.uiLoaded -and $report.preloadBridgeReady -and $report.gatewayHealthy)) {
+            throw "Windows smoke report assertion failed: $($report | ConvertTo-Json -Depth 5)"
+          }
+          Write-Host "Windows NSIS install + smoke test PASSED: $($report.appInfo | ConvertTo-Json -Compress)"
+
+          Write-Host "Running silent uninstaller..."
+          $unProc = Start-Process -FilePath $uninstExe -ArgumentList "/S" -Wait -PassThru
+          if ($unProc.ExitCode -ne 0) { throw "Uninstaller exited with code $($unProc.ExitCode)" }
+          # NSIS uninstaller spawns a temp copy and returns quickly; wait up to 15s for removal.
+          for ($i = 0; $i -lt 30; $i++) {
+            if (-not (Test-Path $appExe)) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $appExe) { throw "Uninstall did not remove $appExe" }
+          Write-Host "Windows NSIS uninstall verification PASSED."
+
+          $portable = Get-ChildItem -Path "desktop/release" -Filter "*.exe" | Where-Object { $_.Name -notlike "*Setup*" } | Select-Object -First 1
+          if ($portable) {
+            $pState = Join-Path $env:TEMP "pincullis-smoke-win-portable"
+            $pReport = Join-Path (Get-Location) "desktop\release\smoke-report-windows-portable.json"
+            Write-Host "Testing portable EXE: $($portable.Name)..."
+            $oldPath2 = $env:PATH
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            try {
+              $pProc = Start-Process -FilePath $portable.FullName -ArgumentList "--smoke-test", "--state-dir=$pState", "--smoke-out=$pReport" -Wait -PassThru
+            } finally {
+              $env:PATH = $oldPath2
+            }
+            if ($pProc.ExitCode -ne 0) { throw "Portable EXE smoke test failed with code $($pProc.ExitCode)" }
+            $pr = Get-Content $pReport -Raw | ConvertFrom-Json
+            if (-not ($pr.ok -and $pr.isPackaged -and $pr.cliSelfTestOk)) {
+              throw "Portable smoke report assertion failed: $($pr | ConvertTo-Json -Depth 5)"
+            }
+            Write-Host "Windows portable smoke test PASSED."
+          }
+
+      - name: Real installation, zero-terminal launch & uninstall test (Linux x64 DEB)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB=$(ls desktop/release/*.deb | head -n 1)
+          dpkg-deb --info "$DEB"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb "./$DEB"
+          APP_BIN=$(dpkg -L pincullis-desktop | grep -E '/pincullis-desktop$' | head -n 1)
+          echo "Installed Linux binary: $APP_BIN"
+          test -x "$APP_BIN"
+          STATE_DIR="$(mktemp -d /tmp/pincullis-smoke-linux.XXXXXX)"
+          REPORT="$(pwd)/desktop/release/smoke-report-linux-x64.json"
+          echo "Running packaged Linux app smoke test under xvfb-run with restricted PATH=/usr/bin:/bin..."
+          PATH=/usr/bin:/bin xvfb-run -a "$APP_BIN" \
+            --no-sandbox \
+            --smoke-test \
+            --state-dir="$STATE_DIR" \
+            --smoke-out="$REPORT"
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!r.ok || !r.isPackaged || !r.cliSelfTestOk || !r.uiLoaded || !r.preloadBridgeReady || !r.gatewayHealthy) {
+              console.error("Linux smoke test assertion failed:", r);
+              process.exit(1);
+            }
+            console.log("Linux DEB install + smoke test PASSED:", r.appInfo);
+          ' "$REPORT"
+          sudo dpkg -r pincullis-desktop
+          test ! -e "$APP_BIN"
+          rm -rf "$STATE_DIR"
+          echo "Linux DEB uninstall verification PASSED."
+
+      - name: Report signing and notarization status
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            if [ -n "${{ secrets.MAC_CSC_LINK }}" ]; then
+              echo "SIGNING: MAC_CSC_LINK secret provided."
+            else
+              echo "UNSIGNED BUILD (macOS): MAC_CSC_LINK / MAC_CSC_KEY_PASSWORD / APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID are not configured."
+            fi
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            if [ -n "${{ secrets.WIN_CSC_LINK }}" ]; then
+              echo "SIGNING: WIN_CSC_LINK secret provided."
+            else
+              echo "UNSIGNED BUILD (Windows): WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD are not configured."
+            fi
+          else
+            echo "UNSIGNED BUILD (Linux): AppImage/DEB built unsigned; SHA256SUMS.txt generated for integrity checks."
           fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: pincullis-desktop-${{ matrix.os }}
@@ -70,4 +234,6 @@ jobs:
             desktop/release/*.exe
             desktop/release/*.AppImage
             desktop/release/*.deb
+            desktop/release/SHA256SUMS.txt
+            desktop/release/smoke-report-*.json
           if-no-files-found: error

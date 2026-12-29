@@ -350,12 +350,19 @@ export interface ParsedWrapper {
 }
 
 export function parsePincullisWrapper(command: string, args: string[]): ParsedWrapper | undefined {
-  const bin = basename(command).replace(/\.(cmd|exe)$/i, "");
+  const bin = basename(command.replace(/\\/g, "/")).replace(/\.(cmd|exe)$/i, "");
+  const binLower = bin.toLowerCase();
+  const isRuntimeHost =
+    binLower === "node" ||
+    binLower === "nodejs" ||
+    binLower === "electron" ||
+    binLower === "pincullis desktop" ||
+    binLower === "pincullis-desktop";
   let subArgs: string[] | undefined;
-  if (bin === "pincullis") {
+  if (binLower === "pincullis") {
     subArgs = args;
-  } else if ((bin === "node" || bin === "nodejs") && args.length >= 2) {
-    const entry = basename(args[0]).replace(/\.(cmd|exe)$/i, "");
+  } else if (isRuntimeHost && args.length >= 2) {
+    const entry = basename(args[0].replace(/\\/g, "/")).replace(/\.(cmd|exe)$/i, "");
     const looksLikeCli =
       entry === "pincullis" ||
       (entry === "cli.js" && (args[1] === "run" || args[1] === "learn" || args.includes("-m") || args.includes("--manifest")));

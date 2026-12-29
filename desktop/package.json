@@ -2,15 +2,19 @@
   "name": "pincullis-desktop",
   "version": "0.1.0",
   "description": "Pincullis Desktop — Universal MCP Security Control Center (macOS, Windows, Linux)",
+  "author": "Pincullis Contributors <maintainers@pincullis.dev>",
+  "homepage": "https://github.com/Deep455-16/Pincullis",
   "license": "Apache-2.0",
   "type": "module",
   "main": "electron/main.mjs",
   "scripts": {
     "build:ui": "tsc -p tsconfig.json",
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "stage:engine": "node scripts/stage-engine.mjs",
     "start": "electron .",
-    "dist:mac": "electron-builder --mac --config electron-builder.yml",
-    "dist:win": "electron-builder --win --config electron-builder.yml",
-    "dist:linux": "electron-builder --linux --config electron-builder.yml",
+    "dist:mac": "npm run stage:engine && electron-builder --mac --config electron-builder.yml",
+    "dist:win": "npm run stage:engine && electron-builder --win --config electron-builder.yml",
+    "dist:linux": "npm run stage:engine && electron-builder --linux --config electron-builder.yml",
     "verify:config": "node scripts/verify-package-config.mjs"
   },
   "devDependencies": {
