@@ -183,6 +183,13 @@ export function verifyAncestorsNoSymlink(
     }
   }
 
+  // Windows has neither O_DIRECTORY nor O_NOFOLLOW; return verified lstat ancestors
+  // rather than opening a non-O_NOFOLLOW directory handle whose fstat dev/ino
+  // diverges from lstat under Electron's Windows runtime.
+  if (process.platform === "win32" && !hasKernelNoFollow()) {
+    return { parentPath: lastDirPath, parentStat: lastDirStat, ancestors };
+  }
+
   // Open the deepest verified directory descriptor with O_NOFOLLOW | O_DIRECTORY where supported.
   let parentFd: number | undefined;
   try {

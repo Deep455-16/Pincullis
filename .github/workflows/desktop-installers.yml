@@ -9,6 +9,7 @@ on:
       - "desktop/**"
       - "src/p12/**"
       - "src/protect.ts"
+      - "src/safefs.ts"
       - "src/scan.ts"
       - "package.json"
       - "package-lock.json"

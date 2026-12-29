@@ -143,6 +143,12 @@ describe("P12 real installer packaging and zero-terminal integration", () => {
     expect(cliSrc).toContain('program.parseAsync(process.argv, { from: "node" })');
   });
 
+  it("guards Windows non-O_NOFOLLOW directory openSync while preserving POSIX O_DIRECTORY|O_NOFOLLOW", () => {
+    const safefsSrc = readFileSync(resolve(repoRoot, "src", "safefs.ts"), "utf8");
+    expect(safefsSrc).toContain('if (process.platform === "win32" && !hasKernelNoFollow())');
+    expect(safefsSrc).toContain("openSync(lastDirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)");
+  });
+
   it("configures multi-OS install/smoke/uninstall verification in desktop-installers.yml", () => {
     const wf = readFileSync(resolve(repoRoot, ".github", "workflows", "desktop-installers.yml"), "utf8");
     expect(wf).toContain("hdiutil attach");
