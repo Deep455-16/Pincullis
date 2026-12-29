@@ -12,3 +12,4 @@ export * from "./p12/server.js";
 export * from "./p12/registry.js";
 export * from "./p12/remote-gateway.js";
 export * from "./p12/approvals.js";
+export * from "./p12/semantic.js";

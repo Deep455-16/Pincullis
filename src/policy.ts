@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ArgRule, ToolPolicy } from "./manifest.js";
+import { evaluateSemanticPolicy } from "./p12/semantic.js";
 import { collectProtectedInodes, SafeFsError, type SafeFsHooks } from "./safefs.js";
 
 export interface Block { rule: string; what: string; fix: string }
@@ -723,6 +724,11 @@ export function decide(
   const safeOut: Record<string, unknown> = {};
   for (const [k, v] of out) {
     Object.defineProperty(safeOut, k, { value: v, enumerable: true, writable: true, configurable: true });
+  }
+  if (policy.semantic) {
+    const toolName = rule.split(".").pop() ?? "";
+    const semanticBlock = evaluateSemanticPolicy(policy.semantic, toolName, safeOut, rule, base);
+    if (semanticBlock) return { block: semanticBlock };
   }
   return { args: safeOut };
 }

@@ -6,6 +6,7 @@ import { detectionConfigSchema } from "./detect.js";
 import { safeReadFileNoFollow } from "./safefs.js";
 import { p8ConfigSchema, p8ReservedEnvNames } from "./p8.js";
 import { p9ConfigSchema, p9ReservedEnvNames } from "./p9.js";
+import { semanticPolicySchema } from "./p12/semantic.js";
 import { p10ConfigSchema, p10ReservedEnvNames } from "./p10.js";
 
 const scope = z.strictObject({ paths: z.array(z.string()).default([]), hosts: z.array(z.string()).default([]) });
@@ -38,6 +39,7 @@ const tool = z.strictObject({
   args: z.array(z.string()).default([]), // declared free-text/structured args (validated & inspected)
   arg_rules: z.record(z.string(), argRuleSchema).optional(),
   approval: toolApprovalSchema.optional(),
+  semantic: semanticPolicySchema.optional(),
   allow: scope.prefault({}),
   deny: scope.prefault({}),
 });

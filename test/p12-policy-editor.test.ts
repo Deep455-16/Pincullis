@@ -69,7 +69,8 @@ describe("P12 Visual Policy Editor backend", () => {
       ],
     });
     expect(res.validation.valid).toBe(true);
-    expect(res.visual.categoryLimitations.join(" ")).toContain("SQL AST parsing");
+    expect(res.visual.categoryLimitations.join(" ")).toContain("semantic.sql");
+    expect(res.yaml).toContain("semantic:");
     expect(res.visual.tools[0].argRules?.sql?.deny_patterns?.length).toBeGreaterThan(0);
   });
 

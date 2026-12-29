@@ -28,13 +28,13 @@ const PATH_ARG_NAMES = new Set(["path", "paths", "file", "filepath", "file_path"
 const URL_ARG_NAMES = new Set(["url", "uri", "endpoint", "href", "host", "target_url"]);
 
 export const INTERACTIVE_APPROVALS_NOTE =
-  "Interactive call-holding approvals are NOT enforced by the current stdio gateway. Use explicit allow/deny rules and policy presets instead.";
+  "Interactive call-holding approvals are enforced via ApprovalBroker when attached (default DENY on timeout, single-use request-bound hash). Tools with approval.required: true fail closed if no broker is attached.";
 
 export function categoryPolicyLimitations(category: McpCategory): string[] {
   switch (category) {
     case "database":
       return [
-        "Generic gateway enforces tool-level allow/deny and argument regex rules; it does NOT perform SQL AST parsing or schema-level authorization.",
+        "Database read-only/strict presets emit a real lexical SQL tokenizer policy (semantic.sql) blocking stacked queries, comments bypass, writable CTEs, DDL, and destructive operations. Complex dialect-specific SQL stored procedures remain fail-closed / limited.",
       ];
     case "github":
     case "git":
@@ -205,6 +205,20 @@ export function visualPolicyToManifestYaml(visual: VisualServerPolicy): string {
     if (t.urlArgs.length > 0) entry.url_args = t.urlArgs;
     if (t.args.length > 0) entry.args = t.args;
     if (t.argRules && Object.keys(t.argRules).length > 0) entry.arg_rules = t.argRules;
+    if (visual.category === "database" && (visual.preset === "read-only" || visual.preset === "strict")) {
+      const sqlArg = t.args.find((k) => /query|sql/i.test(k));
+      if (sqlArg) {
+        entry.semantic = {
+          sql: {
+            arg: sqlArg,
+            mode: "read-only",
+            allow_multi_statement: false,
+            allow_ddl: false,
+            allow_transactions: false,
+          },
+        };
+      }
+    }
     if (t.allowPaths.length > 0 || t.allowHosts.length > 0) {
       entry.allow = {
         ...(t.allowPaths.length > 0 ? { paths: t.allowPaths } : {}),
