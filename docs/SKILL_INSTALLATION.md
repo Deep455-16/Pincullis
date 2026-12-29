@@ -50,7 +50,7 @@ pincullis skill remove --host all --confirm
 
 ## Security Model & Limitations
 
-- **Shared gateway only (`shared-gateway-only`)**: The skill never authorizes tool execution independently.
+- **Shared gateway only (`shared-gateway-only`, `isMcpServer: false`)**: Pincullis is a security gateway, never an MCP server. The skill never authorizes tool execution independently.
 - **Explicit confirmation**: Mutating actions (`protect`, `activate`, `approve`, policy writes, `shutdown`) are refused without explicit confirmation and guided through typed RPC/CLI diff confirmation.
 - **Version compatibility**: `checkVersionCompatibility()` compares engine, desktop, and skill semver versions before mutating workflows.
 - **No secrets**: Never prints or stores raw API keys, tokens, or `.env` values.

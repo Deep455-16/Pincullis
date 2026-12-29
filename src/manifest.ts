@@ -7,6 +7,7 @@ import { safeReadFileNoFollow } from "./safefs.js";
 import { p8ConfigSchema, p8ReservedEnvNames } from "./p8.js";
 import { p9ConfigSchema, p9ReservedEnvNames } from "./p9.js";
 import { semanticPolicySchema } from "./p12/semantic.js";
+import { responseInspectionSchema } from "./p12/response-inspector.js";
 import { p10ConfigSchema, p10ReservedEnvNames } from "./p10.js";
 
 const scope = z.strictObject({ paths: z.array(z.string()).default([]), hosts: z.array(z.string()).default([]) });
@@ -40,6 +41,7 @@ const tool = z.strictObject({
   arg_rules: z.record(z.string(), argRuleSchema).optional(),
   approval: toolApprovalSchema.optional(),
   semantic: semanticPolicySchema.optional(),
+  response_inspection: responseInspectionSchema.optional(),
   allow: scope.prefault({}),
   deny: scope.prefault({}),
 });
@@ -49,6 +51,7 @@ const server = z.strictObject({
   args: z.array(z.string()).default([]),
   env_allow: z.array(z.string()).default([]),
   sandbox: sandboxConfigSchema.optional(),
+  response_inspection: responseInspectionSchema.optional(),
   tools: z.record(z.string(), tool).default({}),
 });
 

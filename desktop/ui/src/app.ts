@@ -9,6 +9,7 @@ type ViewId =
   | "gates"
   | "gateway"
   | "approvals"
+  | "interception"
   | "events"
   | "audit"
   | "threats"
@@ -237,6 +238,30 @@ interface ApprovalData {
   expiresAt: string;
 }
 
+interface InterceptionCenterData {
+  generatedAt: string;
+  immediateBlocks: Array<{ eventId: string; timestamp: string; severity: string; agentId?: string; server: string; tool?: string; rule: string; reason: string; remediation: string }>;
+  heldApprovals: ApprovalData[];
+  toolIntegrityAlerts: Array<{ serverId: string; serverName: string; toolName: string; status: string; approvedHash?: string; currentHash?: string; explanation: string; requiresReapproval: boolean }>;
+  storeIntegrityOk: boolean;
+  storeError?: string;
+  criticalThreats: Array<{ id: string; severity: string; title: string; detail: string; remediation: string; targetView: ViewId }>;
+  notifications: Array<{ id: string; severity: string; title: string; detail: string; timestamp: string; targetView: ViewId }>;
+  counts: {
+    allowedCount: number;
+    blockedCount: number;
+    warningCount: number;
+    pendingApprovalCount: number;
+    modifiedToolCount: number;
+    newToolCount: number;
+    criticalCount: number;
+    needsAttentionCount: number;
+    unreadNotificationCount: number;
+  };
+  trendPoints: Array<{ label: string; allowed: number; blocked: number; warnings: number }>;
+  notes: string[];
+}
+
 interface BypassData {
   scoreLabel: string;
   directUnroutedCount: number;
@@ -308,21 +333,47 @@ interface SettingsData {
   auditKeyEnvName?: string;
 }
 
+const svgIcon = (pathD: string, size = 16): string =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${pathD}</svg>`;
+
+const ICONS = {
+  home: svgIcon('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/>'),
+  workspace: svgIcon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M3 10h6"/>'),
+  ides: svgIcon('<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/>'),
+  servers: svgIcon('<rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/>'),
+  shield: svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+  shieldCheck: svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>'),
+  shieldAlert: svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/>'),
+  lock: svgIcon('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  gateway: svgIcon('<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>'),
+  checkSquare: svgIcon('<rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12 2 2 4-4"/>'),
+  events: svgIcon('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
+  audit: svgIcon('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/>'),
+  alert: svgIcon('<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>'),
+  diag: svgIcon('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'),
+  skill: svgIcon('<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>'),
+  settings: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
+  clock: svgIcon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  cube: svgIcon('<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>'),
+  chart: svgIcon('<path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/>'),
+};
+
 const NAV_ITEMS: Array<{ id: ViewId; icon: string; label: string; subtitle: string }> = [
-  { id: "overview", icon: "◈", label: "Overview", subtitle: "Live fail-closed MCP security posture across connected AI environments." },
-  { id: "workspace", icon: "◫", label: "Workspace", subtitle: "Unified live IDE, MCP server, tool integrity, and activity workspace." },
-  { id: "environments", icon: "⌘", label: "IDEs & Agents", subtitle: "Discover environments, connect clients, and resolve config sync conflicts." },
-  { id: "servers", icon: "⊞", label: "MCP Server Registry", subtitle: "Centralized MCP registry: add, import, inspect, pin tools, protect, and verify." },
-  { id: "policies", icon: "⛨", label: "Security Policies", subtitle: "Visual policy presets, diff validation, YAML editor, and rollback history." },
-  { id: "gates", icon: "⊘", label: "Protection Gates", subtitle: "Authoritative fail-closed gate state for every IDE-to-MCP integration." },
-  { id: "gateway", icon: "⇄", label: "Gateway Operations", subtitle: "stdio, Streamable HTTP, Legacy SSE gateways, bypass posture, and sandboxing." },
-  { id: "approvals", icon: "✓", label: "Approvals", subtitle: "Call-holding interactive approvals bound to request identity (default DENY)." },
-  { id: "events", icon: "≡", label: "Security Events", subtitle: "Searchable sanitized security event log with rule references and explanations." },
-  { id: "audit", icon: "⌺", label: "Audit & Evidence", subtitle: "HMAC hash-chain verification, checkpoints, backups, and evidence export." },
-  { id: "threats", icon: "▲", label: "Threat Detection", subtitle: "Real P7 detections, policy violations, configuration drift, and bypass risks." },
-  { id: "diagnostics", icon: "⚕", label: "Diagnostics", subtitle: "15-subsystem health checks and controlled fail-closed recovery actions." },
-  { id: "skills", icon: "✦", label: "Skills & Agent Commands", subtitle: "Install, verify compatibility, and run /pincullis via the shared gateway." },
-  { id: "settings", icon: "⚙", label: "Settings", subtitle: "11 explained configuration categories, privacy disclosures, and opt-in SIEM export." },
+  { id: "overview", icon: ICONS.home, label: "Overview", subtitle: "Live fail-closed MCP security posture across connected AI environments." },
+  { id: "workspace", icon: ICONS.workspace, label: "Workspace", subtitle: "Unified live IDE, MCP server, tool integrity, and activity workspace." },
+  { id: "environments", icon: ICONS.ides, label: "IDEs & Agents", subtitle: "Discover environments, connect clients, and resolve config sync conflicts." },
+  { id: "servers", icon: ICONS.servers, label: "MCP Server Registry", subtitle: "Centralized MCP registry: add, import, inspect, pin tools, protect, and verify." },
+  { id: "policies", icon: ICONS.shield, label: "Security Policies", subtitle: "Visual policy presets, diff validation, YAML editor, and rollback history." },
+  { id: "gates", icon: ICONS.lock, label: "Protection Gates", subtitle: "Authoritative fail-closed gate state for every IDE-to-MCP integration." },
+  { id: "gateway", icon: ICONS.gateway, label: "Gateway Operations", subtitle: "stdio, Streamable HTTP, Legacy SSE gateways, bypass posture, and sandboxing." },
+  { id: "approvals", icon: ICONS.checkSquare, label: "Approvals", subtitle: "Call-holding interactive approvals bound to request identity (default DENY)." },
+  { id: "interception", icon: ICONS.shieldAlert, label: "Security Interception Center", subtitle: "Immediate blocks, held approvals, modified tools, and critical threat triage." },
+  { id: "events", icon: ICONS.events, label: "Security Events", subtitle: "Searchable sanitized security event log with rule references and explanations." },
+  { id: "audit", icon: ICONS.audit, label: "Audit & Evidence", subtitle: "HMAC hash-chain verification, checkpoints, backups, and evidence export." },
+  { id: "threats", icon: ICONS.alert, label: "Threat Detection", subtitle: "Real P7 detections, policy violations, configuration drift, and bypass risks." },
+  { id: "diagnostics", icon: ICONS.diag, label: "Diagnostics", subtitle: "15-subsystem health checks and controlled fail-closed recovery actions." },
+  { id: "skills", icon: ICONS.skill, label: "Skills & Agent Commands", subtitle: "Install, verify compatibility, and run /pincullis via the shared gateway (not an MCP server)." },
+  { id: "settings", icon: ICONS.settings, label: "Settings", subtitle: "11 explained configuration categories with Save, Cancel, and Reset Defaults." },
 ];
 
 const CATEGORIES = ["all", "filesystem", "browser", "database", "github", "git", "cloud", "terminal", "api-http", "custom"];
@@ -332,6 +383,7 @@ const WIZARD_STEPS = ["Welcome", "System Check", "IDE Discovery", "MCP Discovery
 let currentView: ViewId = "overview";
 let renderViewSeq = 0;
 let cachedServers: ServerData[] = [];
+let cachedNotifications: InterceptionCenterData["notifications"] = [];
 let selectedWorkspaceAgentId = "";
 let selectedServerDetailId = "";
 let serverFilterCategory = "all";
@@ -359,10 +411,10 @@ function esc(value: unknown): string {
 
 function statusBadge(status: string): string {
   const s = status.toUpperCase();
-  if (["PROTECTED", "PASS", "HEALTHY", "OK", "ALLOW", "RUNNING", "IN-SYNC", "APPROVED", "HARDENED", "DELIVERED", "VERIFIED", "VALID", "READY", "ENFORCE", "INFO"].includes(s)) {
+  if (["PROTECTED", "PASS", "HEALTHY", "OK", "ALLOW", "RUNNING", "IN-SYNC", "APPROVED", "HARDENED", "DELIVERED", "VERIFIED", "VALID", "READY", "ENFORCE", "INFO", "COMPATIBLE", "ENABLED"].includes(s)) {
     return `<span class="badge badge-ok"><span aria-hidden="true">✓</span> ${esc(s)}</span>`;
   }
-  if (["PARTIALLY_PROTECTED", "WARN", "MEDIUM", "OBSERVE", "STALE", "PENDING", "DRIFTED", "MODERATE", "DEGRADED", "PARTIAL", "DRIFT", "UNVERIFIED", "INITIALIZING", "NEW", "LOW"].includes(s)) {
+  if (["PARTIALLY_PROTECTED", "WARN", "MEDIUM", "OBSERVE", "STALE", "PENDING", "DRIFTED", "MODERATE", "DEGRADED", "PARTIAL", "DRIFT", "UNVERIFIED", "INITIALIZING", "NEW", "LOW", "DETECTED", "ACTION"].includes(s)) {
     return `<span class="badge badge-warn"><span aria-hidden="true">▲</span> ${esc(s)}</span>`;
   }
   if (["UNPROTECTED", "FAIL", "HIGH", "CRITICAL", "BLOCK", "BLOCKED", "CRASHED", "ERROR", "CONFLICT", "DENIED", "EXPOSED", "FAILED", "TIMEOUT", "INVALID", "EMERGENCY-LOCKDOWN", "STOPPED", "MODIFIED", "REQUIRES_REAPPROVAL"].includes(s)) {
@@ -425,6 +477,34 @@ function navigate(view: ViewId): void {
   void renderView();
 }
 
+function formatClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 8);
+  return d.toISOString().slice(11, 16);
+}
+
+function buildSparklineSvg(points: InterceptionCenterData["trendPoints"]): string {
+  const w = 260;
+  const h = 68;
+  const pad = 6;
+  const totals = points.map((p) => p.allowed + p.blocked + p.warnings);
+  const maxVal = Math.max(1, ...totals);
+  const stepX = points.length > 1 ? (w - pad * 2) / (points.length - 1) : 0;
+  const coords = points.map((p, i) => {
+    const val = p.allowed + p.blocked + p.warnings;
+    const x = pad + i * stepX;
+    const y = h - pad - ((val / maxVal) * (h - pad * 2));
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const line = coords.join(" ");
+  const area = `${pad},${h - pad} ${line} ${(w - pad).toFixed(1)},${h - pad}`;
+  return `<svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Real security event activity sparkline">
+    <defs><linearGradient id="pk-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4ade80" stop-opacity="0.32"/><stop offset="100%" stop-color="#4ade80" stop-opacity="0.02"/></linearGradient></defs>
+    <polygon points="${area}" fill="url(#pk-area)"/>
+    <polyline points="${line}" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`;
+}
+
 function showLifecycleOverlay(st: IpcLifecycleStatus): void {
   const overlay = document.getElementById("lifecycle-overlay")!;
   overlay.classList.remove("hidden");
@@ -481,13 +561,14 @@ function hideLifecycleOverlay(): void {
   overlay.innerHTML = "";
 }
 
-function renderNav(pendingApprovals = 0, blockedGates = 0): void {
+function renderNav(pendingApprovals = 0, blockedGates = 0, interceptionCount = 0): void {
   const nav = document.getElementById("nav")!;
   nav.innerHTML = NAV_ITEMS.map((item) => {
     let pill = "";
-    if (item.id === "approvals" && pendingApprovals > 0) pill = `<span class="badge badge-warn">${pendingApprovals}</span>`;
-    if (item.id === "gates" && blockedGates > 0) pill = `<span class="badge badge-danger">${blockedGates}</span>`;
-    return `<button class="nav-item ${item.id === currentView ? "active" : ""}" role="tab" aria-selected="${item.id === currentView}" data-view="${item.id}" type="button"><span class="nav-label"><span class="nav-icon" aria-hidden="true">${item.icon}</span>${esc(item.label)}</span>${pill}</button>`;
+    if (item.id === "approvals" && pendingApprovals > 0) pill = `<span class="nav-pill-count nav-pill-warn">${pendingApprovals}</span>`;
+    if (item.id === "gates" && blockedGates > 0) pill = `<span class="nav-pill-count">${blockedGates}</span>`;
+    if (item.id === "interception" && interceptionCount > 0) pill = `<span class="nav-pill-count">${interceptionCount}</span>`;
+    return `<button class="nav-item ${item.id === currentView ? "active" : ""}" role="tab" aria-selected="${item.id === currentView}" data-view="${item.id}" type="button"><span class="nav-label"><span class="nav-icon">${item.icon}</span><span class="nav-text">${esc(item.label)}</span></span>${pill}</button>`;
   }).join("");
   const buttons = [...nav.querySelectorAll("[data-view]")] as HTMLButtonElement[];
   buttons.forEach((btn, idx) => {
@@ -504,98 +585,292 @@ function renderNav(pendingApprovals = 0, blockedGates = 0): void {
   });
 }
 
-function setHeader(view: ViewId, actionsHtml = ""): void {
+function setHeader(view: ViewId, actionsHtml = "", hideTopbar = false): void {
+  const topbar = document.getElementById("topbar")!;
+  topbar.classList.toggle("compact-hidden", hideTopbar);
   const meta = NAV_ITEMS.find((n) => n.id === view)!;
   document.getElementById("view-title")!.textContent = meta.label;
   document.getElementById("view-subtitle")!.textContent = meta.subtitle;
   document.getElementById("topbar-actions")!.innerHTML = actionsHtml;
 }
 
+function openNotificationsModal(): void {
+  const bodyHtml = cachedNotifications.length === 0
+    ? `<div class="empty-state">No active security notifications. Live alerts appear here whenever an operation is blocked, modified, or awaits approval.</div>`
+    : `<div class="timeline">${cachedNotifications.map((n) => `
+      <div class="timeline-row">
+        <span class="timeline-dot ${n.severity === "critical" || n.severity === "high" ? "dot-danger" : n.severity === "warn" ? "dot-warn" : "dot-ok"}" aria-hidden="true"></span>
+        <span class="timeline-time">${esc(formatClock(n.timestamp))}</span>
+        <div><strong>${esc(n.title)}</strong><div class="stat-foot">${esc(n.detail)}</div></div>
+        <button class="btn btn-sm" data-notif-go="${esc(n.targetView)}" type="button">View</button>
+      </div>`).join("")}</div>`;
+  const m = openModal(`Security Notifications (${cachedNotifications.length})`, bodyHtml, `<button class="btn" id="nt-close" type="button">Close</button>`);
+  m.querySelector("#nt-close")?.addEventListener("click", closeModal);
+  m.querySelectorAll("[data-notif-go]").forEach((btn) => btn.addEventListener("click", () => {
+    const view = btn.getAttribute("data-notif-go") as ViewId;
+    closeModal();
+    navigate(view);
+  }));
+}
+
 async function refreshAppBar(expectedSeq?: number): Promise<void> {
   try {
-    const [gates, gw, ov, approvals] = await Promise.all([
+    const [gates, gw, ov, ic] = await Promise.all([
       callBackend<GateOverviewData>("evaluateProtectionGates"),
       callBackend<GatewayData>("getGatewayStatus"),
       callBackend<OverviewData>("getOverview"),
-      callBackend<ApprovalData[]>("listApprovals", { status: "pending" }),
+      callBackend<InterceptionCenterData>("getInterceptionCenter"),
     ]);
     if (expectedSeq !== undefined && expectedSeq !== renderViewSeq) return;
     lastKnownLockdown = gates.emergencyShutdown;
-    const bv = document.getElementById("brand-version");
-    if (bv) bv.textContent = `Control Center v${ov.version}`;
-    const statusEl = document.getElementById("appbar-status");
-    if (statusEl) {
-      statusEl.innerHTML = [
-        statusBadge(gates.globalState),
-        statusBadge(gates.operationalMode),
-        statusBadge(gw.healthy ? "HEALTHY" : "DEGRADED"),
-        `<span class="appbar-meta">IDEs: ${ov.discoveredIdeCount} · Integrations: ${gates.integrations.length}</span>`,
-      ].join(" ");
+    cachedNotifications = ic.notifications;
+
+    const gwRow = document.getElementById("sidebar-gw-row");
+    const gwDot = gwRow?.querySelector(".status-dot");
+    if (gwDot) gwDot.className = `status-dot ${gw.healthy ? "dot-ok" : "dot-danger"}`;
+    const gwLbl = document.getElementById("sidebar-gw-label");
+    if (gwLbl) gwLbl.textContent = gw.healthy ? "Gateway Online" : "Gateway Degraded";
+    const sv = document.getElementById("sidebar-version");
+    if (sv) sv.textContent = `v${ov.version}`;
+
+    const idePill = document.getElementById("appbar-ide-pill");
+    if (idePill) {
+      idePill.innerHTML = `<span class="status-dot ${ov.discoveredIdeCount > 0 ? "dot-ok" : "dot-unknown"}" aria-hidden="true"></span> ${ov.discoveredIdeCount} IDE(s) · ${ov.mcpServerCount} MCP`;
     }
-    const apBtn = document.getElementById("appbar-approvals-btn");
-    if (apBtn) apBtn.textContent = `Approvals: ${approvals.length}`;
+    const protPill = document.getElementById("appbar-protection-pill");
+    if (protPill) {
+      const st = gates.globalState;
+      protPill.className = `badge ${st === "PROTECTED" ? "badge-ok" : st === "PARTIALLY_PROTECTED" || st === "DEGRADED" || st === "INITIALIZING" ? "badge-warn" : st === "BLOCKED" || st === "UNPROTECTED" ? "badge-danger" : "badge-unknown"}`;
+      protPill.innerHTML = `<span aria-hidden="true">${st === "PROTECTED" ? "✓" : st === "BLOCKED" || st === "UNPROTECTED" ? "✕" : st === "UNKNOWN" ? "?" : "▲"}</span> ${esc(st)}`;
+    }
+    const nc = document.getElementById("appbar-notif-count");
+    if (nc) {
+      nc.textContent = String(ic.counts.unreadNotificationCount);
+      nc.classList.toggle("hidden", ic.counts.unreadNotificationCount === 0);
+    }
     const ldBtn = document.getElementById("appbar-lockdown-btn");
     if (ldBtn) {
       ldBtn.textContent = gates.emergencyShutdown ? "Clear Lockdown" : "Emergency Shutdown";
       ldBtn.className = gates.emergencyShutdown ? "btn btn-primary btn-sm" : "btn btn-danger btn-sm";
     }
-    renderNav(approvals.length, gates.summaryCounts.BLOCKED ?? 0);
+    renderNav(ic.counts.pendingApprovalCount, gates.summaryCounts.BLOCKED ?? 0, ic.counts.modifiedToolCount + ic.counts.criticalCount);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (/BACKEND_NOT_READY|BACKEND_INIT_FAILED|DISPATCHER_UNAVAILABLE|BACKEND_SHUTTING_DOWN/.test(msg)) {
-      const st = await getLifecycleStatus();
-      showLifecycleOverlay(st);
+      showLifecycleOverlay(await getLifecycleStatus());
     }
   }
 }
 
 async function renderOverview(body: HTMLElement): Promise<void> {
-  setHeader(
-    "overview",
-    `<button class="btn" id="ov-connect" type="button">Connect IDE or Agent</button><button class="btn" id="ov-add-mcp" type="button">Add MCP Server</button><button class="btn" id="ov-inspect" type="button">Run Security Inspection</button><button class="btn btn-primary" id="ov-verify" type="button">Review Protection Status</button>`,
-  );
-  const [ov, gates, threats, pinList] = await Promise.all([
+  setHeader("overview", "", true);
+  const [ov, gates, ic, events] = await Promise.all([
     callBackend<OverviewData>("getOverview"),
     callBackend<GateOverviewData>("evaluateProtectionGates"),
-    callBackend<ThreatSummaryData>("getThreatDetectionSummary"),
-    callBackend<{ storeIntegrityOk: boolean; storeError?: string; pins: unknown[] }>("listToolPins", {}),
+    callBackend<InterceptionCenterData>("getInterceptionCenter"),
+    callBackend<EventPage>("getSecurityEvents", { limit: 6, offset: 0 }),
   ]);
   if (currentView !== "overview") return;
+
+  const ringClass = gates.globalState === "PROTECTED" ? "" : gates.globalState === "BLOCKED" || gates.globalState === "UNPROTECTED" ? "ring-danger" : gates.globalState === "UNKNOWN" ? "ring-unknown" : "ring-warn";
+  const protHeading = gates.globalState === "PROTECTED"
+    ? "Fully Protected"
+    : gates.globalState === "PARTIALLY_PROTECTED"
+      ? "Partially Protected"
+      : gates.globalState === "BLOCKED"
+        ? "Blocked (Fail-Closed)"
+        : gates.globalState === "UNPROTECTED"
+          ? "Protection Required"
+          : gates.globalState;
+
   body.innerHTML = `
     ${gates.emergencyShutdown ? `<div class="notice notice-danger"><strong>EMERGENCY LOCKDOWN ACTIVE:</strong> ${esc(gates.emergencyReason ?? "All authorizations are held fail-closed.")}</div>` : ""}
-    ${!pinList.storeIntegrityOk ? `<div class="notice notice-danger"><strong>TOOL PIN STORE INTEGRITY FAILURE:</strong> ${esc(pinList.storeError ?? "tool-pins.json verification failed; failing closed.")}</div>` : ""}
-    <div class="grid-4">
-      <button class="card card-clickable" data-nav="gates" type="button"><span class="stat-label">Global Gate State</span><div class="stat-value" style="font-size:18px">${statusBadge(gates.globalState)}</div><div class="stat-foot">Engine v${esc(ov.version)} · ${esc(gates.operationalMode)}</div></button>
-      <button class="card card-clickable" data-nav="environments" type="button"><span class="stat-label">Connected IDEs</span><div class="stat-value">${ov.discoveredIdeCount}</div><div class="stat-foot">${ov.connectedAgentCount} with configs · ${threats.configDriftCount} drifted</div></button>
-      <button class="card card-clickable" data-nav="servers" type="button"><span class="stat-label">MCP Integrations</span><div class="stat-value">${ov.mcpServerCount}</div><div class="stat-foot">${gates.summaryCounts.PROTECTED} protected · ${gates.summaryCounts.PARTIALLY_PROTECTED} partial · ${gates.summaryCounts.UNPROTECTED} unprotected</div></button>
-      <button class="card card-clickable" data-nav="events" type="button"><span class="stat-label">Security Events</span><div class="stat-value">${ov.securityEventCount}</div><div class="stat-foot">${ov.blockedRequestCount} blocked · ${threats.pendingApprovals} pending approvals</div></button>
-    </div>
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-header"><h2 class="card-title">Audit, Pin Store & Gateway Readiness</h2>${statusBadge(ov.auditHealthy && ov.gatewayHealthy && pinList.storeIntegrityOk ? "HEALTHY" : "DEGRADED")}</div>
-        <p class="stat-foot">Gateway: ${ov.gatewayHealthy ? "Healthy" : "Unhealthy"} · Audit: ${ov.auditHealthy ? "Verified" : "Attention required"} · SHA-256 Tool Pins: ${pinList.pins.length}</p>
-        <p class="stat-foot">Last verification: ${esc(ov.lastVerificationAt ?? "Not yet verified")}</p>
-        <p class="stat-foot">No verified protection = no authorized execution. Every metric comes from live backend state.</p>
-      </div>
-      <div class="card">
-        <h2 class="card-title">Fail-Closed State Breakdown</h2>
-        <div class="toolbar">
-          ${statusBadge("PROTECTED")} ${gates.summaryCounts.PROTECTED}
-          ${statusBadge("PARTIALLY_PROTECTED")} ${gates.summaryCounts.PARTIALLY_PROTECTED}
-          ${statusBadge("UNPROTECTED")} ${gates.summaryCounts.UNPROTECTED}
-          ${statusBadge("BLOCKED")} ${gates.summaryCounts.BLOCKED}
-          ${statusBadge("DEGRADED")} ${gates.summaryCounts.DEGRADED}
-          ${statusBadge("UNKNOWN")} ${gates.summaryCounts.UNKNOWN}
+    ${!ic.storeIntegrityOk ? `<div class="notice notice-danger"><strong>TOOL PIN STORE INTEGRITY FAILURE:</strong> ${esc(ic.storeError ?? "tool-pins.json verification failed; failing closed.")}</div>` : ""}
+
+    <section class="hero-banner" aria-label="Pincullis overview hero">
+      <svg class="hero-wave-bg" viewBox="0 0 900 220" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0,170 C180,100 320,210 520,120 C680,50 780,140 900,80" fill="none" stroke="rgba(56,189,248,0.45)" stroke-width="2"/>
+        <path d="M0,190 C220,130 360,230 560,150 C710,90 800,170 900,115" fill="none" stroke="rgba(139,92,246,0.38)" stroke-width="2"/>
+      </svg>
+      <div class="hero-content">
+        <div class="hero-brand-row">
+          <div class="hero-shield-sm">${ICONS.shieldCheck}</div>
+          <h1 class="hero-title">Pincullis</h1>
         </div>
-        <p class="stat-foot">Click any metric card above to inspect its full details. Zero fabricated metrics.</p>
+        <p class="hero-tagline">Your AI Development Security Gateway</p>
+        <p class="hero-sub">Inspect, protect, and control external MCP integrations with deterministic, fail-closed policy enforcement, SHA-256 tool pinning, and verifiable audit trails.</p>
+        <div class="hero-actions">
+          <button class="btn btn-primary" id="ov-inspect-now" type="button">Run Security Inspection ▶</button>
+          <button class="btn" id="ov-view-gates" type="button">View Details</button>
+        </div>
+      </div>
+      <div class="hero-visual" aria-hidden="true">
+        <div class="hero-big-shield">${svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>', 68)}</div>
+      </div>
+    </section>
+
+    <div class="kpi-grid-5">
+      <button class="kpi-card" data-nav="environments" type="button">
+        <span class="kpi-icon-well kpi-well-purple">${ICONS.ides}</span>
+        <span class="kpi-meta"><span class="kpi-label">Connected IDEs</span><span class="kpi-bottom"><span class="kpi-value">${ov.discoveredIdeCount}</span><span class="kpi-link">View →</span></span></span>
+      </button>
+      <button class="kpi-card" data-nav="servers" type="button">
+        <span class="kpi-icon-well kpi-well-cyan">${ICONS.servers}</span>
+        <span class="kpi-meta"><span class="kpi-label">MCP Servers</span><span class="kpi-bottom"><span class="kpi-value">${ov.mcpServerCount}</span><span class="kpi-link">View →</span></span></span>
+      </button>
+      <button class="kpi-card" data-nav="gates" type="button">
+        <span class="kpi-icon-well kpi-well-green">${ICONS.shieldCheck}</span>
+        <span class="kpi-meta"><span class="kpi-label">Protected</span><span class="kpi-bottom"><span class="kpi-value">${ov.protectedServers}</span><span class="kpi-link">View →</span></span></span>
+      </button>
+      <button class="kpi-card" data-nav="interception" type="button">
+        <span class="kpi-icon-well kpi-well-amber">${ICONS.alert}</span>
+        <span class="kpi-meta"><span class="kpi-label">Needs Attention</span><span class="kpi-bottom"><span class="kpi-value">${ic.counts.needsAttentionCount}</span><span class="kpi-link">View →</span></span></span>
+      </button>
+      <button class="kpi-card" data-nav="approvals" type="button">
+        <span class="kpi-icon-well kpi-well-blue">${ICONS.clock}</span>
+        <span class="kpi-meta"><span class="kpi-label">Pending Approvals</span><span class="kpi-bottom"><span class="kpi-value">${ic.counts.pendingApprovalCount}</span><span class="kpi-link">View →</span></span></span>
+      </button>
+    </div>
+
+    <div class="ops-grid-3">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Recent Activity ${statusBadge(ov.gatewayHealthy ? "LIVE" : "DEGRADED")}</h2>
+          <button class="btn btn-ghost btn-sm" data-nav="events" type="button">View All →</button>
+        </div>
+        ${events.events.length === 0 ? `<div class="empty-state" style="padding:20px">No live security events recorded yet. Connect an IDE or run a verification to populate real gateway events.</div>` : `
+          <div class="timeline">${events.events.slice(0, 4).map((e) => `
+            <div class="timeline-row">
+              <span class="timeline-dot ${e.decision === "block" ? "dot-danger" : e.severity === "medium" || e.severity === "low" ? "dot-warn" : "dot-ok"}" aria-hidden="true"></span>
+              <span class="timeline-time">${esc(formatClock(e.timestamp))}</span>
+              <span class="timeline-text">${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""}: ${esc(e.reason)}</span>
+              ${statusBadge(e.decision === "block" ? e.severity : "INFO")}
+            </div>`).join("")}</div>`}
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Protection Status</h2>
+        <div class="protection-center">
+          <div class="shield-ring ${ringClass}">${svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>', 30)}</div>
+          <div style="font-size:17px;font-weight:700">${esc(protHeading)}</div>
+          <div class="stat-foot">${ov.protectedServers} of ${ov.mcpServerCount} integration(s) verified through Pincullis Gateway v${esc(ov.version)}.</div>
+          <button class="btn btn-sm" data-nav="gates" type="button">View Protection Details →</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Security Overview</h2>
+        ${buildSparklineSvg(ic.trendPoints)}
+        <div class="legend-list">
+          <div class="legend-row"><span class="legend-left"><span class="status-dot dot-ok" aria-hidden="true"></span> Allowed</span><strong>${ic.counts.allowedCount}</strong></div>
+          <div class="legend-row"><span class="legend-left"><span class="status-dot dot-danger" aria-hidden="true"></span> Blocked</span><strong>${ic.counts.blockedCount}</strong></div>
+          <div class="legend-row"><span class="legend-left"><span class="status-dot dot-warn" aria-hidden="true"></span> Warnings</span><strong>${ic.counts.warningCount}</strong></div>
+        </div>
+        <div class="stat-foot">Real backend counts only — zero fabricated metrics.</div>
+      </div>
+    </div>
+
+    <div class="pillars-grid-4">
+      <div class="pillar-card">
+        <div class="pillar-head"><span class="kpi-well-green" style="display:inline-flex">${ICONS.shieldCheck}</span> Real-Time Protection</div>
+        <p class="pillar-desc">Intercept and block policy violations immediately before upstream execution.</p>
+      </div>
+      <div class="pillar-card">
+        <div class="pillar-head"><span class="kpi-well-purple" style="display:inline-flex">${ICONS.cube}</span> Tool-Definition Pinning</div>
+        <p class="pillar-desc">Detect and block modified MCP tools via SHA-256 hashes until reapproved.</p>
+        <div>${statusBadge(ic.counts.modifiedToolCount > 0 ? "MODIFIED" : "ENABLED")}</div>
+      </div>
+      <div class="pillar-card">
+        <div class="pillar-head"><span class="kpi-well-cyan" style="display:inline-flex">${ICONS.lock}</span> Deny-by-Default</div>
+        <p class="pillar-desc">Explicit allowlists for paths, hosts, arguments, responses, and env vars.</p>
+        <div>${statusBadge("ENFORCED")}</div>
+      </div>
+      <div class="pillar-card">
+        <div class="pillar-head"><span class="kpi-well-amber" style="display:inline-flex">${ICONS.chart}</span> Complete Visibility</div>
+        <p class="pillar-desc">Monitor, audit (HMAC hash chain), and investigate every MCP decision.</p>
+        <div>${statusBadge(ov.auditHealthy ? "HEALTHY" : "DEGRADED")}</div>
       </div>
     </div>
   `;
+
   body.querySelectorAll("[data-nav]").forEach((el) => el.addEventListener("click", () => navigate(el.getAttribute("data-nav") as ViewId)));
-  document.getElementById("ov-connect")?.addEventListener("click", () => navigate("workspace"));
-  document.getElementById("ov-add-mcp")?.addEventListener("click", () => openAddServerModal());
-  document.getElementById("ov-inspect")?.addEventListener("click", () => navigate("servers"));
-  document.getElementById("ov-verify")?.addEventListener("click", () => navigate("gates"));
+  document.getElementById("ov-view-gates")?.addEventListener("click", () => navigate("gates"));
+  document.getElementById("ov-inspect-now")?.addEventListener("click", async () => {
+    try {
+      await callBackend("verifyProtection", { live: false });
+      toast("Security inspection completed across configured integrations.");
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
+}
+
+async function renderInterception(body: HTMLElement): Promise<void> {
+  setHeader("interception", `<button class="btn" id="ic-ref" type="button">Refresh</button><button class="btn btn-danger" id="ic-lock" type="button">${lastKnownLockdown ? "Clear Lockdown" : "Emergency Lockdown"}</button>`);
+  const ic = await callBackend<InterceptionCenterData>("getInterceptionCenter");
+  if (currentView !== "interception") return;
+
+  body.innerHTML = `
+    <div class="grid-4">
+      <div class="card"><span class="stat-label">Immediate Blocks</span><div class="stat-value">${ic.counts.blockedCount}</div><div class="stat-foot">Denied before upstream execution</div></div>
+      <div class="card"><span class="stat-label">Held Approvals</span><div class="stat-value">${ic.counts.pendingApprovalCount}</div><div class="stat-foot">Awaiting human decision (default DENY)</div></div>
+      <div class="card"><span class="stat-label">Modified / New Tools</span><div class="stat-value">${ic.counts.modifiedToolCount} / ${ic.counts.newToolCount}</div><div class="stat-foot">Pin store: ${ic.storeIntegrityOk ? "verified" : "TAMPERED"}</div></div>
+      <div class="card"><span class="stat-label">Critical Threats</span><div class="stat-value">${ic.counts.criticalCount}</div><div class="stat-foot">${ic.criticalThreats.length} total threat alert(s)</div></div>
+    </div>
+
+    <div class="card">
+      <h2 class="card-title">Critical & High-Priority Threats (${ic.criticalThreats.length})</h2>
+      ${ic.criticalThreats.length === 0 ? `<div class="empty-state">No critical threats, lockdown conditions, or config drift detected.</div>` : `
+        <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Threat</th><th>Details</th><th>Remediation</th><th>Action</th></tr></thead><tbody>
+        ${ic.criticalThreats.map((t) => `<tr><td>${statusBadge(t.severity)}</td><td><strong>${esc(t.title)}</strong></td><td>${esc(t.detail)}</td><td>${esc(t.remediation)}</td><td><button class="btn btn-sm" data-ic-go="${esc(t.targetView)}" type="button">Inspect</button></td></tr>`).join("")}
+        </tbody></table></div>`}
+    </div>
+
+    <div class="card">
+      <h2 class="card-title">Held Approvals (${ic.heldApprovals.length})</h2>
+      ${ic.heldApprovals.length === 0 ? `<div class="stat-foot">No operations are currently held awaiting approval.</div>` : `
+        <div class="table-wrap"><table><thead><tr><th>Server / Tool</th><th>Agent</th><th>Summary</th><th>Expires</th><th>Decision</th></tr></thead><tbody>
+        ${ic.heldApprovals.map((a) => `<tr><td><strong>${esc(a.serverName)}.${esc(a.toolName)}</strong></td><td>${esc(a.agentId)}</td><td>${esc(a.sanitizedSummary)}</td><td>${esc(a.expiresAt)}</td>
+          <td><div class="row-actions"><button class="btn btn-sm btn-primary" data-ic-apr="approve" data-id="${esc(a.approvalId)}" data-hash="${esc(a.requestHash)}" type="button">Approve Once</button><button class="btn btn-sm btn-danger" data-ic-apr="deny" data-id="${esc(a.approvalId)}" data-hash="${esc(a.requestHash)}" type="button">Deny</button></div></td></tr>`).join("")}
+        </tbody></table></div>`}
+    </div>
+
+    <div class="card">
+      <h2 class="card-title">Modified & Unpinned Tool Definitions (${ic.toolIntegrityAlerts.length})</h2>
+      ${ic.toolIntegrityAlerts.length === 0 ? `<div class="stat-foot">All discovered tool definitions match approved pins (or no tools discovered yet).</div>` : `
+        <div class="table-wrap"><table><thead><tr><th>Server / Tool</th><th>Status</th><th>Hashes</th><th>Action</th></tr></thead><tbody>
+        ${ic.toolIntegrityAlerts.map((t) => `<tr><td><strong>${esc(t.serverName)}.${esc(t.toolName)}</strong><div class="stat-foot">${esc(t.explanation)}</div></td><td>${statusBadge(t.status)}</td><td><code>${esc(t.approvedHash?.slice(0, 12) ?? "—")}</code> → <code>${esc(t.currentHash?.slice(0, 12) ?? "—")}</code></td>
+          <td><div class="row-actions"><button class="btn btn-sm" data-ic-srv="${esc(t.serverId)}" type="button">Review Diff</button><button class="btn btn-sm btn-primary" data-ic-repin="${esc(t.serverId)}" data-tool="${esc(t.toolName)}" type="button">Approve Update</button></div></td></tr>`).join("")}
+        </tbody></table></div>`}
+    </div>
+
+    <div class="card">
+      <h2 class="card-title">Immediate Blocks (${ic.immediateBlocks.length})</h2>
+      ${ic.immediateBlocks.length === 0 ? `<div class="stat-foot">No blocked tool calls recorded yet. Explicit deny rules always block immediately without waiting for confirmation.</div>` : `
+        <div class="table-wrap"><table><thead><tr><th>When</th><th>Server / Tool</th><th>Severity</th><th>Rule</th><th>Remediation</th></tr></thead><tbody>
+        ${ic.immediateBlocks.map((b) => `<tr><td>${esc(b.timestamp)}</td><td>${esc(b.server)}${b.tool ? `.${esc(b.tool)}` : ""}<div class="stat-foot">${esc(b.reason)}</div></td><td>${statusBadge(b.severity)}</td><td><code>${esc(b.rule)}</code></td><td>${esc(b.remediation)}</td></tr>`).join("")}
+        </tbody></table></div>`}
+      <div class="stat-foot">${ic.notes.map((n) => `• ${esc(n)}`).join("<br>")}</div>
+    </div>
+  `;
+
+  document.getElementById("ic-ref")?.addEventListener("click", () => void renderView());
+  document.getElementById("ic-lock")?.addEventListener("click", () => document.getElementById("appbar-lockdown-btn")?.click());
+  body.querySelectorAll("[data-ic-go]").forEach((btn) => btn.addEventListener("click", () => navigate(btn.getAttribute("data-ic-go") as ViewId)));
+  body.querySelectorAll("[data-ic-srv]").forEach((btn) => btn.addEventListener("click", () => { selectedServerDetailId = btn.getAttribute("data-ic-srv")!; navigate("servers"); }));
+  body.querySelectorAll("[data-ic-apr]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      await callBackend("decideApproval", { approvalId: btn.getAttribute("data-id"), decision: btn.getAttribute("data-ic-apr"), expectedRequestHash: btn.getAttribute("data-hash") });
+      toast(`Approval ${btn.getAttribute("data-ic-apr")}d.`);
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  }));
+  body.querySelectorAll("[data-ic-repin]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      await callBackend("approveToolDefinition", { serverId: btn.getAttribute("data-ic-repin"), toolName: btn.getAttribute("data-tool"), policyVersion: "1", confirmed: true });
+      toast(`Approved SHA-256 pin for ${btn.getAttribute("data-tool")}.`);
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  }));
 }
 
 async function renderWorkspace(body: HTMLElement): Promise<void> {
@@ -617,7 +892,7 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
         <h2 class="card-title">AI Environments (${agents.length})</h2>
         ${agents.map((a) => `
           <button class="nav-item ${activeAgent?.id === a.id ? "active" : ""}" data-ws-agent="${esc(a.id)}" type="button">
-            <span class="nav-label">${esc(a.displayName)}</span>
+            <span class="nav-label"><span class="nav-text">${esc(a.displayName)}</span></span>
             ${statusBadge(a.protectedCount > 0 ? "PROTECTED" : a.installed ? "DETECTED" : "UNKNOWN")}
           </button>`).join("")}
       </div>
@@ -630,7 +905,7 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
             </div>
             ${statusBadge(activeAgent.protectedCount > 0 ? "PROTECTED" : activeAgent.installed ? "DETECTED" : "UNKNOWN")}
           </div>
-          <div class="notice"><strong>Real Integration Note:</strong> Pincullis governs and verifies external AI agents; it does not embed a fake chat client pretending to be the IDE.</div>
+          <div class="notice"><strong>Gateway Architecture:</strong> Pincullis is a security gateway positioned between ${esc(activeAgent.displayName)} and external MCP servers — it is <strong>not</strong> an MCP server and does not embed a fake chat client.</div>
           <h3 class="card-title">Connected MCP Servers (${agentServers.length})</h3>
           ${agentServers.length === 0 ? `<div class="empty-state">No MCP servers configured for ${esc(activeAgent.displayName)}. Add one from the MCP Server Registry.</div>` : `
             <div class="table-wrap"><table><thead><tr><th>Server</th><th>Transport</th><th>Tools</th><th>Gate</th><th>Action</th></tr></thead><tbody>
@@ -779,7 +1054,6 @@ function openAddServerModal(): void {
       if (currentView === "servers") await refreshServersTableOnly();
       else navigate("servers");
     } catch (e) {
-      // Preserve every entered field on error!
       errEl.textContent = e instanceof Error ? e.message : String(e);
     }
   });
@@ -818,7 +1092,7 @@ async function renderServerDetailsPanel(container: HTMLElement, serverId: string
           </tr>`).join("")}
           </tbody></table></div>`}
         <h3 class="card-title">Security Inspection Findings (${inspection.counts.total})</h3>
-        ${inspection.findings.length === 0 ? `<div class="notice notice-ok">No static security findings detected. Remember: absence of findings does not guarantee universal safety.</div>` : `
+        ${inspection.findings.length === 0 ? `<div class="notice notice-ok">No static security findings detected. Absence of findings does not guarantee universal safety.</div>` : `
           <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>Evidence</th><th>Enforcement</th><th>Remediation</th></tr></thead><tbody>
           ${inspection.findings.map((f) => `<tr><td>${statusBadge(f.severity)}</td><td><strong>${esc(f.title)}</strong><div class="stat-foot">${esc(f.kind)} · ${esc(f.category)}</div></td><td><code>${esc(f.evidence)}</code></td><td>${statusBadge(f.enforcementAvailable)}</td><td>${esc(f.remediation)}</td></tr>`).join("")}
           </tbody></table></div>`}
@@ -843,7 +1117,7 @@ async function refreshServersTableOnly(): Promise<void> {
   const tableWrap = document.getElementById("srv-table-container");
   if (!tableWrap) return;
   const list = await callBackend<ServerData[]>("listMcpServers");
-  if (seq !== serverQuerySeq) return; // Discard stale async response!
+  if (seq !== serverQuerySeq) return;
   cachedServers = list;
   const q = serverSearch.toLowerCase();
   const filtered = cachedServers.filter(
@@ -906,7 +1180,6 @@ async function refreshServersTableOnly(): Promise<void> {
 
 async function renderServers(body: HTMLElement): Promise<void> {
   setHeader("servers", `<button class="btn" id="srv-import" type="button">Import Config</button><button class="btn btn-primary" id="srv-add" type="button">Add MCP Server</button>`);
-  // Render filter controls ONCE so typing never destroys focused inputs!
   body.innerHTML = `
     <div class="toolbar">
       <input id="srv-search" class="input" aria-label="Search MCP servers" style="max-width:280px" placeholder="Search servers..." value="${esc(serverSearch)}">
@@ -957,7 +1230,7 @@ async function renderPolicies(body: HTMLElement): Promise<void> {
         <div class="field"><label for="pol-s">Server</label><select id="pol-s" class="select">${cachedServers.map((s) => `<option value="${esc(s.id)}" ${s.id === policyState.serverId ? "selected" : ""}>${esc(s.name)} (${esc(s.category)})</option>`).join("")}</select></div>
         <div class="field"><label for="pol-p">Preset</label><select id="pol-p" class="select">${PRESETS.map((p) => `<option value="${p}" ${p === policyState.preset ? "selected" : ""}>${p}</option>`).join("")}</select></div>
       </div>
-      <div class="notice"><strong>Policy Presets & Semantic Controls:</strong> Strict/Read-only database presets emit lexical SQL tokenizer rules (<code>semantic.sql</code>). Terminal/Git/HTTP categories emit dedicated guard checks. Tools with <code>approval.required: true</code> hold calls in <strong>Approvals</strong> and fail closed if no broker is attached.</div>
+      <div class="notice"><strong>Policy Presets & Response Inspection:</strong> Strict, Balanced, and Read-only presets automatically enable <code>response_inspection: { mode: "redact" }</code> to scrub secrets and BiDi overrides from upstream responses, plus lexical SQL / semantic checks where supported.</div>
       <div class="field"><label for="pol-m">Manifest Path</label><input id="pol-m" class="input mono" value="${esc(policyState.manifestPath)}"></div>
       <div class="field"><label for="pol-y">Advanced Manifest YAML</label><textarea id="pol-y" class="textarea mono" style="min-height:200px">${esc(policyState.yaml)}</textarea></div>
       <div class="row-actions"><button class="btn" id="pol-val" type="button">Validate</button><button class="btn btn-primary" id="pol-save" type="button">Save Policy</button></div>
@@ -1094,7 +1367,7 @@ async function refreshEventsTableOnly(): Promise<void> {
   if (eventFilter.severity) query.severity = eventFilter.severity;
   if (eventFilter.server.trim()) query.server = eventFilter.server.trim();
   const page = await callBackend<EventPage>("getSecurityEvents", query);
-  if (seq !== eventQuerySeq) return; // Discard stale async response!
+  if (seq !== eventQuerySeq) return;
   tableWrap.innerHTML = page.events.length === 0
     ? `<div class="empty-state">No security events match your current query.</div>`
     : `<div class="table-wrap"><table><thead><tr><th>When</th><th>What Happened</th><th>Decision</th><th>Why (Rule)</th><th>Next Step</th></tr></thead><tbody>
@@ -1104,7 +1377,6 @@ async function refreshEventsTableOnly(): Promise<void> {
 
 async function renderEvents(body: HTMLElement): Promise<void> {
   setHeader("events", `<button class="btn" id="ev-ref" type="button">Refresh</button>`);
-  // Render filter controls ONCE so typing never destroys focused inputs!
   body.innerHTML = `
     <div class="toolbar">
       <input id="ev-q" class="input" aria-label="Search security events" style="max-width:280px" placeholder="Search events..." value="${esc(eventFilter.search)}">
@@ -1215,26 +1487,53 @@ async function renderDiagnostics(body: HTMLElement): Promise<void> {
 
 async function renderSkills(body: HTMLElement): Promise<void> {
   setHeader("skills", `<button class="btn btn-primary" id="sk-install-all" type="button">Install /pincullis for All IDEs</button>`);
-  const st = await callBackend<SkillStatusData>("getSkillStatus");
+  const [st, ov, ic] = await Promise.all([
+    callBackend<SkillStatusData>("getSkillStatus"),
+    callBackend<OverviewData>("getOverview"),
+    callBackend<InterceptionCenterData>("getInterceptionCenter"),
+  ]);
   if (currentView !== "skills") return;
+
+  const firstModified = ic.toolIntegrityAlerts.find((a) => a.status === "MODIFIED" || a.status === "REQUIRES_REAPPROVAL") ?? ic.toolIntegrityAlerts[0];
+
   body.innerHTML = `
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-header"><h2 class="card-title">Pincullis Skill Edition (<code>${esc(st.command)}</code>)</h2>${statusBadge(st.compatibility.compatible ? "COMPATIBLE" : "DEGRADED")}</div>
-        <div class="stat-foot">Skill v${esc(st.packageVersion)} · Engine v${esc(st.compatibility.engineVersion)} · Desktop v${esc(st.compatibility.desktopVersion)} · Installed hosts: ${st.installedCount}/${st.hosts.length}</div>
-        <div class="notice notice-ok"><strong>Shared Security Engine:</strong> <code>${esc(st.authorizationModel)}</code>. The <code>/pincullis</code> skill is a conversational interface only and never independently authorizes tool execution.</div>
-      </div>
-      <div class="card">
-        <h2 class="card-title">Try Conversational Command (Live Backend)</h2>
-        <div class="toolbar">
-          <input id="sk-cmd" class="input mono" aria-label="/pincullis command input" placeholder="status | discover ides | servers | inspect | drift | diagnostics" value="status">
-          <button class="btn btn-primary" id="sk-run" type="button">Run</button>
+    <div class="skill-chat-shell">
+      <div class="skill-chat-header">
+        <div class="row-actions">
+          <span class="hero-shield-sm" style="width:32px;height:32px">${ICONS.shieldCheck}</span>
+          <div>
+            <strong>Pincullis Skill</strong> <span class="badge badge-ok">✓ Shared Gateway Only</span>
+            <div class="stat-foot">v${esc(st.packageVersion)} · Engine v${esc(st.compatibility.engineVersion)} · Not an MCP server · Installed: ${st.installedCount}/${st.hosts.length}</div>
+          </div>
         </div>
-        <pre id="sk-out" class="code-block">Enter a /pincullis command above and click Run.</pre>
+        ${statusBadge(st.compatibility.compatible ? "COMPATIBLE" : "DEGRADED")}
       </div>
+      <div class="skill-user-bubble">/pincullis Inspect all connected MCP servers, check for security risks and ensure proper tool definitions.</div>
+      <div class="skill-reply-card">
+        <div><strong>Live Analysis Summary</strong> ${statusBadge(ic.storeIntegrityOk ? "VERIFIED" : "FAIL")}</div>
+        <div class="stat-foot">
+          ${ov.mcpServerCount} MCP server(s) discovered · ${ov.protectedServers} protected · ${ic.counts.criticalCount} critical threat(s) · ${ic.counts.modifiedToolCount} modified tool(s) · ${ic.counts.newToolCount} new unpinned tool(s)
+        </div>
+        ${firstModified ? `
+          <div class="skill-change-callout">
+            <strong>${esc(firstModified.status === "MODIFIED" ? "Tool changed since approval" : "Tool awaiting approval")}:</strong>
+            <code>${esc(firstModified.serverName)}.${esc(firstModified.toolName)}</code> — ${esc(firstModified.explanation)}
+            <div class="row-actions" style="margin-top:8px">
+              <button class="btn btn-sm" id="sk-review" type="button">Review Changes</button>
+              <button class="btn btn-sm" id="sk-details" type="button">View Details</button>
+              <button class="btn btn-sm btn-primary" id="sk-approve" type="button">Approve Update</button>
+            </div>
+          </div>` : `<div class="notice notice-ok">No modified or unpinned tool alerts currently reported by the shared backend.</div>`}
+      </div>
+      <div class="skill-composer">
+        <input id="sk-cmd" class="input mono" aria-label="/pincullis command input" placeholder="Ask Pincullis anything... (status, discover ides, servers, inspect, drift, diagnostics, pins)" value="">
+        <button class="btn btn-primary" id="sk-run" type="button">Run</button>
+      </div>
+      <pre id="sk-out" class="code-block">Enter a /pincullis command above and click Run. Output comes directly from the shared Pincullis backend.</pre>
     </div>
+
     <div class="card">
-      <h2 class="card-title">Host IDE Installations</h2>
+      <h2 class="card-title">Host IDE Skill Installations</h2>
       <div class="table-wrap"><table><thead><tr><th>Host IDE</th><th>Status</th><th>Target Directory</th><th>Details</th><th>Action</th></tr></thead><tbody>
       ${st.hosts.map((h) => `<tr>
         <td><strong>${esc(h.displayName)}</strong></td>
@@ -1250,6 +1549,20 @@ async function renderSkills(body: HTMLElement): Promise<void> {
       <div class="stat-foot">${st.limitations.map((l) => `• ${esc(l)}`).join("<br>")}</div>
     </div>
   `;
+
+  document.getElementById("sk-review")?.addEventListener("click", () => navigate("interception"));
+  document.getElementById("sk-details")?.addEventListener("click", () => {
+    if (firstModified) selectedServerDetailId = firstModified.serverId;
+    navigate("servers");
+  });
+  document.getElementById("sk-approve")?.addEventListener("click", async () => {
+    if (!firstModified) return;
+    try {
+      await callBackend("approveToolDefinition", { serverId: firstModified.serverId, toolName: firstModified.toolName, policyVersion: "1", confirmed: true });
+      toast(`Approved SHA-256 pin for ${firstModified.toolName}.`);
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  });
   document.getElementById("sk-install-all")?.addEventListener("click", async () => {
     try { await callBackend("installSkill", { hostId: "all", confirm: true }); toast("Installed /pincullis skill across all supported hosts."); void renderView(); }
     catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
@@ -1279,18 +1592,21 @@ function explainHtml(ex: SettingExplain): string {
   return `<details class="setting-details"><summary>Explain this setting (8-point guide)</summary>
     <div class="setting-explain-grid">
       <div><strong>What it does:</strong> ${esc(ex.what)}</div>
-      <div><strong>Why it matters:</strong> ${esc(ex.why)}</div>
+      <div><strong>Why it exists:</strong> ${esc(ex.why)}</div>
       <div><strong>Security impact:</strong> ${esc(ex.impact)}</div>
-      <div><strong>Default:</strong> ${esc(ex.def)}</div>
+      <div><strong>Default value:</strong> ${esc(ex.def)}</div>
       <div><strong>Recommended:</strong> ${esc(ex.rec)}</div>
-      <div><strong>When to change:</strong> ${esc(ex.when)}</div>
-      <div><strong>Limitations:</strong> ${esc(ex.lim)}</div>
-      <div><strong>Related policy:</strong> ${esc(ex.policy)}</div>
+      <div><strong>Restart needed:</strong> ${esc(ex.when)}</div>
+      <div><strong>Platform limits:</strong> ${esc(ex.lim)}</div>
+      <div><strong>Related feature:</strong> ${esc(ex.policy)}</div>
     </div></details>`;
 }
 
 async function renderSettings(body: HTMLElement): Promise<void> {
-  setHeader("settings", `<span id="set-dirty-pill" class="badge badge-unknown">All changes saved</span><button class="btn btn-primary" id="set-save" type="button">Save Preferences</button>`);
+  setHeader(
+    "settings",
+    `<span id="set-dirty-pill" class="badge badge-unknown">All changes saved</span><button class="btn" id="set-cancel" type="button">Cancel</button><button class="btn btn-danger" id="set-reset" type="button">Reset Defaults</button><button class="btn btn-primary" id="set-save" type="button">Save Preferences</button>`,
+  );
   const [settings, siem] = await Promise.all([callBackend<SettingsData>("getSettings"), callBackend<SiemData>("getSiemStatus")]);
   if (currentView !== "settings") return;
   const markDirty = () => {
@@ -1303,65 +1619,83 @@ async function renderSettings(body: HTMLElement): Promise<void> {
       <div class="setting-item">
         <h2 class="card-title">1. Appearance & Accessibility</h2>
         <div class="field"><label for="set-theme">Color Theme</label><select id="set-theme" class="select"><option value="dark" ${settings.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${settings.theme === "light" ? "selected" : ""}>Light</option><option value="system" ${settings.theme === "system" ? "selected" : ""}>System</option></select></div>
-        ${explainHtml({ what: "Switches between WCAG 2.2 AA high-contrast dark, light, or OS-matched palettes.", why: "Improves readability and reduces eye strain during security reviews.", impact: "None (presentation only).", def: "dark", rec: "system or dark", when: "When viewing in bright environments.", lim: "Does not alter OS accessibility flags.", policy: "UI preference only" })}
+        ${explainHtml({ what: "Switches between WCAG 2.2 AA obsidian dark, light, or OS-matched palettes.", why: "Improves readability during security reviews.", impact: "None (presentation only).", def: "dark", rec: "dark or system", when: "No restart required.", lim: "Does not alter OS accessibility flags.", policy: "UI presentation" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">2. Startup & System Tray</h2>
         <label><input id="set-tray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}> Minimize to tray when closing window</label>
-        ${explainHtml({ what: "Keeps the desktop monitor running in the OS tray on close.", why: "Allows quick status checks and background monitoring.", impact: "Low — quit explicitly via Tray → Quit Pincullis.", def: "false", rec: "true for continuous workstations", when: "If you prefer closing exits the app immediately.", lim: "Headless Linux environments may omit tray.", policy: "Desktop lifecycle" })}
+        ${explainHtml({ what: "Keeps the desktop monitor running in the OS tray on close.", why: "Allows quick status checks and background monitoring.", impact: "Low — quit explicitly via Tray → Quit Pincullis.", def: "false", rec: "true for continuous workstations", when: "Applies immediately.", lim: "Headless Linux environments may omit tray.", policy: "Desktop lifecycle" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">3. Updates & Signature Verification</h2>
         <label><input id="set-upd" type="checkbox" ${settings.autoCheckUpdates ? "checked" : ""}> Check for signed release updates</label>
-        ${explainHtml({ what: "Controls verification against Ed25519-signed release manifests.", why: "Prevents tampered or downgraded installers.", impact: "Unsigned or downgraded updates are always rejected.", def: "false", rec: "false until release key infrastructure is configured", when: "When your org publishes signed update feeds.", lim: "Unsigned builds remain manual download (LIM-10).", policy: "updates.verify" })}
+        ${explainHtml({ what: "Controls verification against Ed25519-signed release manifests.", why: "Prevents tampered or downgraded installers.", impact: "Unsigned or downgraded updates are always rejected.", def: "false", rec: "false until release key infrastructure is configured", when: "Applies immediately.", lim: "Unsigned builds remain manual download (LIM-10).", policy: "updates.verify" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">4. Security Defaults & Presets</h2>
         <div class="field"><label for="set-preset">Default Policy Preset</label><select id="set-preset" class="select">${PRESETS.map((p) => `<option value="${p}" ${settings.defaultPolicyPreset === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>
-        ${explainHtml({ what: "Sets the initial preset offered when creating new MCP server policies.", why: "Enforces least privilege from the start.", impact: "High — strict denies write/exec/network tools by default.", def: "strict", rec: "strict", when: "Only when explicitly building dev workspaces.", lim: "Existing manifests are not overwritten automatically.", policy: "default: deny" })}
+        ${explainHtml({ what: "Sets the initial preset offered when creating new MCP server policies.", why: "Enforces least privilege and response inspection from the start.", impact: "High — strict denies write/exec/network tools by default.", def: "strict", rec: "strict", when: "Applies to new policies.", lim: "Existing manifests are not overwritten automatically.", policy: "default: deny" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">5. Gateway & Transports</h2>
         <div class="stat-foot">stdio (established) · Streamable HTTP (<code>proxy-http</code>) · Legacy SSE (<code>proxy-sse</code>)</div>
-        ${explainHtml({ what: "Summarizes enforced MCP transports supported by this build.", why: "Unknown or unrouted transports fail closed.", impact: "Critical — never fall back directly to upstream.", def: "stdio-first", rec: "Route every server through Pincullis", when: "Review when adding remote HTTP/SSE endpoints.", lim: "Remote transports require explicit gateway routing & TLS.", policy: "transport.enforce" })}
+        ${explainHtml({ what: "Summarizes enforced MCP transports supported by this build.", why: "Unknown or unrouted transports fail closed.", impact: "Critical — never falls back directly to upstream.", def: "stdio-first", rec: "Route every server through Pincullis", when: "N/A (informational).", lim: "Remote transports require explicit gateway routing & TLS.", policy: "transport.enforce" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">6. Tool-Definition SHA-256 Pinning</h2>
         <div class="stat-foot">Canonical SHA-256 pin store: <code>tool-pins.json</code> (tamper-verified)</div>
-        ${explainHtml({ what: "Detects NEW, MODIFIED, and REMOVED MCP tool definitions and identity changes.", why: "Stops rug-pull and silent schema tampering attacks.", impact: "Critical — modified tools are blocked until explicit reapproval.", def: "Always enabled (fail-closed)", rec: "Keep enabled", when: "Reapprove only after reviewing exact field diffs.", lim: "Matching hash proves immutability, not inherent safety.", policy: "lock.definition-changed" })}
+        ${explainHtml({ what: "Detects NEW, MODIFIED, and REMOVED MCP tool definitions and identity changes.", why: "Stops rug-pull and silent schema tampering attacks.", impact: "Critical — modified tools are blocked and pending approvals invalidated.", def: "Always enabled (fail-closed)", rec: "Keep enabled", when: "N/A (always active).", lim: "Matching hash proves immutability, not inherent safety.", policy: "lock.definition-changed" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">7. Interactive Approvals</h2>
         <div class="stat-foot">Call-holding approvals bound to request hash · Timeout default: DENY</div>
-        ${explainHtml({ what: "Holds sensitive tool calls awaiting human Approve Once / Deny.", why: "Prevents unauthorized destructive operations.", impact: "High — replay and cross-request reuse are blocked.", def: "Default DENY on timeout", rec: "Enable for write/exec/destructive tools", when: "Only on tools configured with approval.required: true.", lim: "Requires active Desktop/broker listener.", policy: "approval.required" })}
+        ${explainHtml({ what: "Holds sensitive tool calls awaiting human Approve Once / Deny.", why: "Prevents unauthorized destructive operations.", impact: "High — replay and modified-tool approvals are blocked.", def: "Default DENY on timeout", rec: "Enable for write/exec/destructive tools", when: "Applies per tool policy.", lim: "Requires active Desktop/broker listener.", policy: "approval.required" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">8. Privacy & Telemetry</h2>
         <div class="notice notice-ok">Zero undisclosed telemetry. All discovery, policy evaluation, pins, and audit logs stay local.</div>
-        ${explainHtml({ what: "Documents local-only data storage and network transmission.", why: "Protects source code paths, configs, and secrets.", impact: "Zero background exfiltration.", def: "Local only", rec: "Local only", when: "Only change via explicit SIEM opt-in below.", lim: "External IDE clients manage their own telemetry.", policy: "privacy.local-only" })}
+        ${explainHtml({ what: "Documents local-only data storage and network transmission.", why: "Protects source code paths, configs, and secrets.", impact: "Zero background exfiltration.", def: "Local only", rec: "Local only", when: "N/A.", lim: "External IDE clients manage their own telemetry.", policy: "privacy.local-only" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">9. Audit & Evidence Retention</h2>
         <div class="field"><label for="set-audit-env">P10 Audit HMAC Key Env Name</label><input id="set-audit-env" class="input mono" value="${esc(settings.auditKeyEnvName ?? "PINCULLIS_P10_AUDIT_KEY")}"></div>
-        ${explainHtml({ what: "Specifies the environment variable name holding the P10 audit HMAC key.", why: "Verifies tamper-evident audit hash chains without storing raw keys.", impact: "Medium — raw secrets are never written to settings.json.", def: "PINCULLIS_P10_AUDIT_KEY", rec: "Keep default env name", when: "If your deployment uses a custom secret name.", lim: "Does not create or rotate the key automatically.", policy: "audit.hmac" })}
+        ${explainHtml({ what: "Specifies the environment variable name holding the P10 audit HMAC key.", why: "Verifies tamper-evident audit hash chains without storing raw keys.", impact: "Medium — raw secrets are never written to settings.json.", def: "PINCULLIS_P10_AUDIT_KEY", rec: "Keep default env name", when: "Applies on next audit check.", lim: "Does not create or rotate the key automatically.", policy: "audit.hmac" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">10. Opt-In SIEM Integration (${statusBadge(siem.lastDeliveryStatus)})</h2>
         <div class="field"><label for="siem-fmt">Format</label><select id="siem-fmt" class="select"><option value="webhook" ${siem.format === "webhook" ? "selected" : ""}>Webhook JSON</option><option value="otlp-http" ${siem.format === "otlp-http" ? "selected" : ""}>OTLP/HTTP JSON</option></select></div>
         <div class="field"><label for="siem-url">HTTPS Endpoint (optional)</label><input id="siem-url" class="input mono" placeholder="https://siem.example.com/ingest"></div>
         <div class="row-actions"><button class="btn btn-sm" id="siem-save" type="button">Enable SIEM</button><button class="btn btn-sm" id="siem-flush" type="button">Flush Now</button></div>
-        ${explainHtml({ what: "Forwards sanitized security events to an explicit HTTPS SIEM endpoint.", why: "Supports enterprise SOC monitoring.", impact: "Only sends redacted metadata after opt-in.", def: "disabled", rec: "disabled for local-only users", when: "When integrating with a corporate SIEM.", lim: "External SIEM delivery requires valid credentials (LIM-11).", policy: "siem.export" })}
+        ${explainHtml({ what: "Forwards sanitized security events to an explicit HTTPS SIEM endpoint.", why: "Supports enterprise SOC monitoring.", impact: "Only sends redacted metadata after opt-in.", def: "disabled", rec: "disabled for local-only users", when: "Applies immediately.", lim: "External SIEM delivery requires valid credentials (LIM-11).", policy: "siem.export" })}
       </div>
       <div class="setting-item">
         <h2 class="card-title">11. Advanced Mode & Diagnostics</h2>
         <label><input id="set-adv" type="checkbox" ${settings.advancedMode ? "checked" : ""}> Enable Advanced Mode (exposes raw manifest & IPC diagnostics details)</label>
-        ${explainHtml({ what: "Reveals low-level manifest paths, hashes, and IPC lifecycle counters.", why: "Helps security engineers debug integrations.", impact: "Low — never bypasses gateway enforcement.", def: "false", rec: "false for non-technical users", when: "During audits, troubleshooting, or incident response.", lim: "Does not unlock unsafe shell execution.", policy: "ui.advanced" })}
+        ${explainHtml({ what: "Reveals low-level manifest paths, hashes, and IPC lifecycle counters.", why: "Helps security engineers debug integrations.", impact: "Low — never bypasses gateway enforcement.", def: "false", rec: "false for non-technical users", when: "Applies immediately.", lim: "Does not unlock unsafe shell execution.", policy: "ui.advanced" })}
       </div>
     </div>
   `;
+
   ["set-theme", "set-tray", "set-upd", "set-preset", "set-audit-env", "set-adv"].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", markDirty);
     document.getElementById(id)?.addEventListener("input", markDirty);
+  });
+  document.getElementById("set-cancel")?.addEventListener("click", () => {
+    toast("Discarded unsaved changes.");
+    void renderView();
+  });
+  document.getElementById("set-reset")?.addEventListener("click", () => {
+    const m = openModal("Reset Settings to Safe Defaults", `<p>This resets theme, tray, update checks, default preset (<code>strict</code>), audit env name, and Advanced Mode back to their safe defaults. Security policies, tool pins, and audit logs are preserved.</p>`, `<button class="btn" id="rs-c" type="button">Cancel</button><button class="btn btn-danger" id="rs-ok" type="button">Reset Defaults</button>`);
+    m.querySelector("#rs-c")?.addEventListener("click", closeModal);
+    m.querySelector("#rs-ok")?.addEventListener("click", async () => {
+      try {
+        const next = await callBackend<SettingsData>("resetSettingsToDefaults", { confirm: true });
+        applyTheme(next.theme);
+        closeModal();
+        toast("Settings reset to safe defaults.");
+        void renderView();
+      } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+    });
   });
   document.getElementById("set-save")?.addEventListener("click", async () => {
     try {
@@ -1418,6 +1752,7 @@ async function renderView(): Promise<void> {
     else if (currentView === "gates") await renderGates(body);
     else if (currentView === "gateway") await renderGateway(body);
     else if (currentView === "approvals") await renderApprovals(body);
+    else if (currentView === "interception") await renderInterception(body);
     else if (currentView === "events") await renderEvents(body);
     else if (currentView === "audit") await renderAudit(body);
     else if (currentView === "threats") await renderThreats(body);
@@ -1457,9 +1792,9 @@ async function init(): Promise<void> {
     const collapsed = nav.classList.toggle("collapsed");
     (e.currentTarget as HTMLButtonElement).setAttribute("aria-expanded", String(!collapsed));
   });
+  document.getElementById("appbar-notif-btn")?.addEventListener("click", openNotificationsModal);
   document.getElementById("appbar-connect-btn")?.addEventListener("click", () => navigate("workspace"));
   document.getElementById("appbar-add-mcp-btn")?.addEventListener("click", () => openAddServerModal());
-  document.getElementById("appbar-approvals-btn")?.addEventListener("click", () => navigate("approvals"));
   document.getElementById("appbar-settings-btn")?.addEventListener("click", () => navigate("settings"));
   document.getElementById("appbar-lockdown-btn")?.addEventListener("click", () => {
     if (lastKnownLockdown) {

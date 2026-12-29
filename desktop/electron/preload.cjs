@@ -63,6 +63,8 @@ const ALLOWED_METHODS = new Set([
   "removeSkill",
   "runSkillCommand",
   "checkVersionCompatibility",
+  "getInterceptionCenter",
+  "resetSettingsToDefaults",
 ]);
 
 contextBridge.exposeInMainWorld("pincullisApi", {

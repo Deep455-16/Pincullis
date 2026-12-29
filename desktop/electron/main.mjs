@@ -454,6 +454,7 @@ async function runSmokeTest() {
             ["getSkillStatus", () => api.invoke("getSkillStatus")],
             ["runSkillCommand", () => api.invoke("runSkillCommand", { command: "status" })],
             ["checkVersionCompatibility", () => api.invoke("checkVersionCompatibility", {})],
+            ["getInterceptionCenter", () => api.invoke("getInterceptionCenter")],
           ];
           for (const [name, fn] of calls) {
             try {
@@ -550,7 +551,7 @@ async function runSmokeTest() {
       report.uiLoaded &&
       report.preloadBridgeReady &&
       report.uiRootRendered &&
-      report.navSectionCount === 14 &&
+      report.navSectionCount === 15 &&
       ipcFailed.length === 0 &&
       !typingFailed &&
       !hasNullDispatch &&

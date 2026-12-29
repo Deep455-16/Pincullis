@@ -50,6 +50,6 @@ describe("MCP Registry & Events Continuous Typing Regression", () => {
     expect(mainSrc).toContain('"srv-search"');
     expect(mainSrc).toContain('"ev-q"');
     expect(mainSrc).toContain("sameNode && keptFocus && keptValue && pasteOk");
-    expect(mainSrc).toContain("report.navSectionCount === 14");
+    expect(mainSrc).toContain("report.navSectionCount === 15");
   });
 });

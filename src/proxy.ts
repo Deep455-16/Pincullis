@@ -18,6 +18,7 @@ import { P8Authorizer, p8ReservedEnvNames } from "./p8.js";
 import { P9GatewayRuntime, p9ReservedEnvNames } from "./p9.js";
 import { sha256Hex } from "./p9/types.js";
 import { HttpApprovalClient } from "./p12/approvals.js";
+import { inspectUpstreamResponse } from "./p12/response-inspector.js";
 import { P10OperationsRuntime, p10ReservedEnvNames } from "./p10.js";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
@@ -416,6 +417,23 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
             what: check.reason,
             fix: "none; filesystem path mutated during execution (TOCTOU detected)",
           });
+        }
+      }
+      // Inspect upstream response when policy enables response_inspection (mode: "redact" | "block").
+      const effRespCfg = toolPolicy.response_inspection ?? config.response_inspection;
+      if (effRespCfg && effRespCfg.mode !== "off") {
+        const inspected = inspectUpstreamResponse(response, effRespCfg, { withheldSecrets });
+        if (inspected.action === "block") {
+          const rRule = inspected.rule ?? "response.blocked";
+          noteBlock(rRule);
+          audit(name, "block", rRule, inspected.reason ?? "response blocked by policy");
+          emitP10("policy", "high", "deny", rRule, inspected.reason ?? "response blocked by policy");
+          return inspected.response as typeof response;
+        }
+        if (inspected.action === "redact") {
+          audit(name, "allow", "response.redacted", inspected.reason ?? "sensitive content redacted from response");
+          emitP10("suspicious", "medium", "allow", "response.redacted", inspected.reason ?? "sensitive content redacted from response");
+          return inspected.response as typeof response;
         }
       }
       return response;

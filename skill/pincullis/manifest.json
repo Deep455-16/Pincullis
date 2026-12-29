@@ -8,6 +8,7 @@
   "command": "/pincullis",
   "description": "Independently installable conversational security interface for Pincullis MCP Security Gateway.",
   "license": "MIT",
+  "isMcpServer": false,
   "authorizationModel": "shared-gateway-only",
   "supportedHosts": [
     {

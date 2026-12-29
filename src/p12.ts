@@ -20,3 +20,5 @@ export * from "./p12/protection-gate.js";
 export * from "./p12/tool-integrity.js";
 export * from "./p12/security-inspector.js";
 export * from "./p12/skill-manager.js";
+export * from "./p12/response-inspector.js";
+export * from "./p12/interception.js";

@@ -18,11 +18,12 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
-  it("provides skip-link, landmarks, lifecycle overlay, appbar, 14 nav sections, 11 settings categories, and keyboard navigation", () => {
+  it("provides skip-link, landmarks, lifecycle overlay, appbar, 15 nav sections, 11 settings categories, and keyboard navigation", () => {
     const html = readFileSync(resolve(process.cwd(), "desktop/ui/index.html"), "utf8");
     expect(html).toContain('class="skip-link"');
     expect(html).toContain('id="lifecycle-overlay"');
     expect(html).toContain('id="appbar"');
+    expect(html).toContain('id="appbar-notif-btn"');
     expect(html).toContain('id="appbar-connect-btn"');
     expect(html).toContain('id="appbar-add-mcp-btn"');
     expect(html).toContain('id="appbar-lockdown-btn"');
@@ -36,7 +37,7 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
     expect(appSrc).toContain('e.key === "Escape"');
     expect(appSrc).toContain('e.key === "ArrowDown"');
     expect(appSrc).toContain("prefers-color-scheme: light");
-    // All 14 Control Center sections
+    // All 15 Control Center sections
     for (const label of [
       "Overview",
       "Workspace",
@@ -46,6 +47,7 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
       "Protection Gates",
       "Gateway Operations",
       "Approvals",
+      "Security Interception Center",
       "Security Events",
       "Audit & Evidence",
       "Threat Detection",
@@ -55,6 +57,14 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
     ]) {
       expect(appSrc).toContain(`label: "${label}"`);
     }
+    // Reference visual layout components & real data controls
+    expect(appSrc).toContain("hero-banner");
+    expect(appSrc).toContain("kpi-grid-5");
+    expect(appSrc).toContain("pillars-grid-4");
+    expect(appSrc).toContain("skill-chat-shell");
+    expect(appSrc).toContain('id="set-cancel"');
+    expect(appSrc).toContain('id="set-reset"');
+    expect(appSrc).toContain('id="set-save"');
     // 11 explained settings categories
     for (let i = 1; i <= 11; i++) {
       expect(appSrc).toContain(`<h2 class="card-title">${i}. `);
@@ -68,25 +78,25 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
     expect(appSrc).toContain("Reinitialize Backend");
   });
 
-  it("meets WCAG 2.2 AA contrast ratio (>= 4.5:1) in both dark and light palettes", () => {
+  it("meets WCAG 2.2 AA contrast ratio (>= 4.5:1) in both obsidian dark and light palettes", () => {
     const css = readFileSync(resolve(process.cwd(), "desktop/ui/styles.css"), "utf8");
     expect(css).toContain("prefers-reduced-motion: reduce");
     expect(css).toContain("@media (max-width: 860px)");
 
-    // Dark theme text & status contrast
-    expect(contrastRatio("#eef3fa", "#0b1018")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#b0bfd4", "#162030")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#4ade80", "#102a1d")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#fbbf24", "#2b2108")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#f87171", "#311217")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#04101c", "#38bdf8")).toBeGreaterThanOrEqual(4.5);
+    // Obsidian/sapphire dark theme text & status contrast
+    expect(contrastRatio("#eef4ff", "#070c16")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#a9bad6", "#10192b")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#4ade80", "#0f291c")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#fbbf24", "#2a1f08")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#f87171", "#31121a")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#ffffff", "#1d4ed8")).toBeGreaterThanOrEqual(4.5);
 
     // Light theme text & status contrast
-    expect(contrastRatio("#0f172a", "#f4f7fb")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#0f172a", "#f1f5fb")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#334155", "#ffffff")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#166534", "#dcfce7")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#92400e", "#fef3c7")).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio("#991b1b", "#fee2e2")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#ffffff", "#0369a1")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#ffffff", "#1d4ed8")).toBeGreaterThanOrEqual(4.5);
   });
 });

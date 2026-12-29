@@ -738,6 +738,8 @@ export const ALLOWED_DESKTOP_METHODS = [
   "removeSkill",
   "runSkillCommand",
   "checkVersionCompatibility",
+  "getInterceptionCenter",
+  "resetSettingsToDefaults",
 ] as const;
 
 export type DesktopRpcMethod = (typeof ALLOWED_DESKTOP_METHODS)[number];

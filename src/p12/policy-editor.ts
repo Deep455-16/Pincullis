@@ -250,6 +250,9 @@ export function visualPolicyToManifestYaml(visual: VisualServerPolicy): string {
               },
             }
           : {}),
+        ...(visual.preset === "strict" || visual.preset === "balanced" || visual.preset === "read-only"
+          ? { response_inspection: { mode: "redact" } }
+          : {}),
         tools,
       },
     },

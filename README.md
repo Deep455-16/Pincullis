@@ -12,7 +12,7 @@ Choose the edition that fits your workflow. **All editions share one authoritati
 
 ### 1. Desktop Edition (Zero-Terminal Standalone Installers)
 
-Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop app includes the **Complete Edition** experience (14-section Enterprise Control Center + bundled production engine + embedded `/pincullis` skill package).
+Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop app includes the **Complete Edition** experience (15-section Enterprise Control Center + bundled production engine + embedded `/pincullis` skill package). **Pincullis is a security gateway, never an MCP server.**
 
 | Platform | Architecture | Format | Download | Status |
 |---|---|---|---|---|
@@ -54,7 +54,7 @@ flowchart TB
     Skill["/pincullis Skill Edition"]
   end
   subgraph Control["Control Plane (Shared Backend)"]
-    UI["Pincullis Desktop (14-Section UI)"]
+    UI["Pincullis Desktop (15-Section UI)"]
     IPC["DesktopIpcDispatcher (Fail-Closed)"]
     Backend["PincullisDesktopBackend"]
   end
@@ -148,7 +148,7 @@ node dist/cli.js skill status --json
 
 ## Pincullis Desktop & Documentation (`docs/`)
 
-Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (macOS, Windows, and Linux) built directly on the authoritative P1–P12 security engine. It provides **14 navigation sections** (Overview, Workspace, IDEs & Agents, MCP Server Registry, Security Policies, Protection Gates, Gateway Operations, Approvals, Security Events, Audit & Evidence, Threat Detection, Diagnostics, Skills & Agent Commands, and 11-category Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, SHA-256 tool-definition pinning with field-level diffs, MCP security inspection, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals, transactional backup/rollback, and honest live protection verification.
+Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (macOS, Windows, and Linux) built directly on the authoritative P1–P12 security engine. It provides **15 navigation sections** (Overview, Workspace, IDEs & Agents, MCP Server Registry, Security Policies, Protection Gates, Gateway Operations, Approvals, **Security Interception Center**, Security Events, Audit & Evidence, Threat Detection, Diagnostics, Skills & Agent Commands, and 11-category Settings with Save/Cancel/Reset), upstream response inspection (`response_inspection`), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, SHA-256 tool-definition pinning with field-level diffs, MCP security inspection, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals (automatically invalidated when tool definitions change), transactional backup/rollback, and honest live protection verification.
 
 ### User & Operations Guides
 - [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
@@ -551,9 +551,7 @@ audit chains, isolates P10 observability errors on denial paths, adds
 (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node `20`, `22`, `24`).
 See [docs/P11_RELEASE_READINESS.md](docs/P11_RELEASE_READINESS.md).
 
-**CI matrix note:** Ubuntu and Windows jobs run in parallel across Node 20/22/24;
-macOS jobs run sequentially (`max-parallel: 1`) to avoid GitHub-hosted arm64
-runner queue cancellations.
+**CI matrix note:** Ubuntu and Windows jobs run across Node 20/22/24; macOS runs Node 20/22/24 sequentially inside a single `macos-14` job so CI does not starve the separate `macos-latest` desktop-installer pool.
 
 **Release governance:** Pre-release `v0.1.0` distributes unsigned desktop
 installers for validation; signed production releases require external signing

@@ -17,6 +17,8 @@ export interface ApprovalRequestInput {
   requestHash: string;
   timeoutMs?: number;
   reason?: string;
+  toolDefinitionHash?: string;
+  policyVersion?: string;
 }
 
 export interface ApprovalRecord {
@@ -28,6 +30,8 @@ export interface ApprovalRecord {
   sanitizedSummary: string;
   requestHash: string;
   reason: string;
+  toolDefinitionHash?: string;
+  policyVersion?: string;
   status: ApprovalStatus;
   createdAt: string;
   expiresAt: string;
@@ -146,6 +150,8 @@ export class ApprovalBroker implements ApprovalRequester {
       sanitizedSummary: redactSecrets(input.sanitizedSummary).slice(0, 512),
       requestHash: input.requestHash,
       reason: redactSecrets(input.reason ?? "Explicit approval required by policy").slice(0, 256),
+      ...(input.toolDefinitionHash ? { toolDefinitionHash: input.toolDefinitionHash } : {}),
+      ...(input.policyVersion ? { policyVersion: input.policyVersion } : {}),
       status: "pending",
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + timeoutMs).toISOString(),
@@ -202,6 +208,18 @@ export class ApprovalBroker implements ApprovalRequester {
     const pend = [...this.pending.values()].map((e) => ({ ...e.record }));
     const all = [...pend, ...this.completed];
     return filter.status ? all.filter((r) => r.status === filter.status) : all;
+  }
+
+  /** Invalidates pending approvals for a tool when its SHA-256 definition pin changes. */
+  invalidateForTool(serverName: string, toolName: string, reason: string): number {
+    let count = 0;
+    for (const entry of [...this.pending.values()]) {
+      if (entry.record.serverName === serverName && entry.record.toolName === toolName) {
+        this.finalize(entry, "denied", reason);
+        count++;
+      }
+    }
+    return count;
   }
 
   closeAllAsDenied(): void {

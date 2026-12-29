@@ -12,36 +12,61 @@
   <div id="app" class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">P</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <div class="brand-name">Pincullis</div>
-          <div class="brand-sub" id="brand-version">MCP Security Control Center</div>
+          <div class="brand-sub" id="brand-version">Secure. Inspect. Control.</div>
         </div>
         <button id="nav-collapse-btn" class="btn btn-ghost btn-sm nav-collapse-btn" type="button" aria-expanded="true" aria-controls="nav" aria-label="Toggle navigation menu">Menu</button>
       </div>
       <nav id="nav" class="nav" role="tablist" aria-orientation="vertical" aria-label="Control center sections"></nav>
       <div class="sidebar-footer">
-        <button id="wizard-launch-btn" class="btn btn-secondary btn-block" type="button">Setup Wizard</button>
-        <button id="theme-toggle-btn" class="btn btn-ghost btn-block" type="button" aria-label="Toggle color theme">Toggle Theme</button>
+        <div class="sidebar-status-row" id="sidebar-gw-row">
+          <span class="status-dot dot-unknown" aria-hidden="true"></span>
+          <span id="sidebar-gw-label" class="sidebar-gw-label">Initializing...</span>
+          <span id="sidebar-version" class="sidebar-version">v—</span>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button id="wizard-launch-btn" class="btn btn-secondary btn-sm btn-block" type="button">Setup Wizard</button>
+          <button id="theme-toggle-btn" class="btn btn-ghost btn-sm btn-block" type="button" aria-label="Toggle color theme">Theme</button>
+        </div>
       </div>
     </aside>
     <main class="main" id="main-content" tabindex="-1">
       <div class="appbar" id="appbar" role="region" aria-label="Global operational status">
         <div class="appbar-left" id="appbar-status">
-          <span class="badge badge-unknown">? INITIALIZING</span>
+          <span class="appbar-pill" id="appbar-workspace">Default Workspace</span>
+          <span class="appbar-pill" id="appbar-ide-pill"><span class="status-dot dot-unknown" aria-hidden="true"></span> Checking IDEs...</span>
+          <span class="badge badge-unknown" id="appbar-protection-pill"><span aria-hidden="true">?</span> INITIALIZING</span>
         </div>
         <div class="appbar-right">
-          <button id="appbar-connect-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Quick connect IDE">Quick Connect</button>
-          <button id="appbar-add-mcp-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Quick add MCP server">Add MCP</button>
-          <button id="appbar-approvals-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Open pending approvals">Approvals: 0</button>
+          <button id="appbar-notif-btn" class="btn btn-ghost btn-sm notif-btn" type="button" aria-label="Open security notifications">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span id="appbar-notif-count" class="notif-count hidden">0</span>
+          </button>
+          <button id="appbar-connect-btn" class="btn btn-primary btn-sm" type="button" aria-label="Quick connect IDE">+ Connect IDE</button>
+          <button id="appbar-add-mcp-btn" class="btn btn-sm" type="button" aria-label="Quick add MCP server">+ Add MCP Server</button>
           <button id="appbar-lockdown-btn" class="btn btn-danger btn-sm" type="button" aria-label="Emergency shutdown">Emergency Shutdown</button>
-          <button id="appbar-settings-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Open settings">Settings</button>
+          <button id="appbar-settings-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Open settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
         </div>
       </div>
-      <header class="topbar">
+      <header class="topbar" id="topbar">
         <div>
           <h1 id="view-title" class="view-title">Overview</h1>
-          <p id="view-subtitle" class="view-subtitle">Fail-closed MCP security control center across connected AI environments.</p>
+          <p id="view-subtitle" class="view-subtitle">Fail-closed MCP security gateway control center across connected AI environments.</p>
         </div>
         <div id="topbar-actions" class="topbar-actions"></div>
       </header>

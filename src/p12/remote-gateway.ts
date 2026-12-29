@@ -9,6 +9,7 @@ import { isLoopbackHost, redactSecrets, safeJsonParse, sha256Hex } from "../p9/t
 import { decide } from "../policy.js";
 import { safeAppendAuditNoFollow } from "../safefs.js";
 import type { ApprovalRequester } from "./approvals.js";
+import { inspectUpstreamResponse } from "./response-inspector.js";
 import { DesktopBackendError } from "./types.js";
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -271,12 +272,25 @@ export class RemoteMcpSecurityGate {
       // Audit before forwarding (no audit, no call).
       this.audit(toolName, "allow", rulePrefix, "all arguments passed");
       try {
-        return await this.forwardJsonRpc({
+        const upstreamRes = await this.forwardJsonRpc({
           jsonrpc: "2.0",
           id,
           method: "tools/call",
           params: { name: toolName, arguments: decision.args },
         });
+        const effRespCfg = toolPolicy.response_inspection ?? serverCfg.response_inspection;
+        if (effRespCfg && effRespCfg.mode !== "off" && upstreamRes.result !== undefined) {
+          const inspected = inspectUpstreamResponse(upstreamRes.result, effRespCfg);
+          if (inspected.action === "block") {
+            this.audit(toolName, "block", inspected.rule ?? "response.blocked", inspected.reason ?? "response blocked");
+            return { jsonrpc: "2.0", id, result: inspected.response };
+          }
+          if (inspected.action === "redact") {
+            this.audit(toolName, "allow", "response.redacted", inspected.reason ?? "response redacted");
+            return { jsonrpc: "2.0", id, result: inspected.response };
+          }
+        }
+        return upstreamRes;
       } catch (e) {
         this.audit(toolName, "block", "remote.upstream-failed", e instanceof Error ? e.message : String(e));
         return {

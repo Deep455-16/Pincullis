@@ -44,6 +44,7 @@ import {
   type SkillStatusReport,
   type VersionCompatibilityReport,
 } from "./skill-manager.js";
+import { buildInterceptionCenterSnapshot, type InterceptionCenterSnapshot } from "./interception.js";
 import {
   activateProtectionInputSchema,
   addCustomAgentInputSchema,
@@ -1169,7 +1170,7 @@ export class PincullisDesktopBackend {
     const schema = z.strictObject({ serverId: z.string().min(1).max(512).optional() }).default({});
     const input = parseOrThrow(schema, rawInput ?? {}, "tool-integrity.compare.invalid");
     const server = await this.resolveServerById(input.serverId);
-    return this.toolIntegrity.compareToolDefinitions(
+    const report = this.toolIntegrity.compareToolDefinitions(
       {
         serverId: server.id,
         serverName: server.name,
@@ -1180,6 +1181,13 @@ export class PincullisDesktopBackend {
       },
       server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
     );
+    // Invalidate any pending approvals bound to a tool whose definition changed.
+    for (const entry of report.tools) {
+      if (entry.status === "MODIFIED" || entry.status === "REQUIRES_REAPPROVAL") {
+        this.approvals.invalidateForTool(server.name, entry.toolName, "Tool definition modified; previous approval invalidated");
+      }
+    }
+    return report;
   }
 
   async approveToolDefinition(rawInput: unknown): Promise<ToolPinRecord> {
@@ -1263,6 +1271,60 @@ export class PincullisDesktopBackend {
       skillVersion: input.skillVersion ?? this.skillManager.getStatus().packageVersion,
       minEngineVersion: input.minEngineVersion,
     });
+  }
+
+  async getInterceptionCenter(): Promise<InterceptionCenterSnapshot> {
+    if (this.lastAgents.length === 0) await this.discoverAgents();
+    const events = this.getSecurityEvents({ limit: 250, offset: 0 }).events;
+    const approvals = this.approvals.list({});
+    const bypass = await this.assessBypassPosture();
+    const toolReports = this.lastServers.map((server) => {
+      const report = this.toolIntegrity.compareToolDefinitions(
+        {
+          serverId: server.id,
+          serverName: server.name,
+          transport: server.transport,
+          command: server.upstreamCommand ?? server.command,
+          args: server.upstreamArgs ?? server.args,
+          endpoint: server.endpoint,
+        },
+        server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+      );
+      for (const entry of report.tools) {
+        if (entry.status === "MODIFIED" || entry.status === "REQUIRES_REAPPROVAL") {
+          this.approvals.invalidateForTool(server.name, entry.toolName, "Tool definition modified; previous approval invalidated");
+        }
+      }
+      return report;
+    });
+    return buildInterceptionCenterSnapshot({
+      events,
+      approvals,
+      servers: this.lastServers,
+      toolReports,
+      registry: this.registry.getSnapshot(),
+      bypass,
+      emergencyShutdown: Boolean(this.state.emergencyShutdown),
+      emergencyReason: this.state.emergencyReason,
+    });
+  }
+
+  resetSettingsToDefaults(rawInput: unknown): DesktopSettings {
+    const schema = z.strictObject({
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    parseOrThrow(schema, rawInput, "settings.reset.invalid");
+    this.state.settings = {
+      ...this.state.settings,
+      theme: "dark",
+      minimizeToTray: false,
+      autoCheckUpdates: false,
+      defaultPolicyPreset: "strict",
+      advancedMode: false,
+      auditKeyEnvName: "PINCULLIS_P10_AUDIT_KEY",
+    };
+    this.persistState();
+    return { ...this.state.settings };
   }
 
   getSettings(): DesktopSettings {
@@ -1437,6 +1499,10 @@ export class PincullisDesktopBackend {
         return this.runSkillCommand(params);
       case "checkVersionCompatibility":
         return this.checkVersionCompatibility(params);
+      case "getInterceptionCenter":
+        return this.getInterceptionCenter();
+      case "resetSettingsToDefaults":
+        return this.resetSettingsToDefaults(params);
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }
