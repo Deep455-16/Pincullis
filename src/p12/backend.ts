@@ -21,6 +21,7 @@ import {
   validatePolicyYaml,
   type GeneratedPolicyResult,
 } from "./policy-editor.js";
+import { ApprovalBroker, type ApprovalRecord, type ApprovalRequestInput, type ApprovalDecisionOutcome } from "./approvals.js";
 import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
 import { defaultTransportRegistry, TransportRegistry } from "./transports.js";
 import {
@@ -118,6 +119,7 @@ export class PincullisDesktopBackend {
   private readonly policyHistory: PolicyHistoryStore;
   private readonly gateway: GatewaySupervisor;
   private readonly registry: CentralMcpRegistry;
+  readonly approvals: ApprovalBroker;
   private readonly adapters = new AgentAdapterRegistry();
   private readonly transports: TransportRegistry = defaultTransportRegistry;
   private state: DesktopState;
@@ -135,6 +137,7 @@ export class PincullisDesktopBackend {
     this.policyHistory = new PolicyHistoryStore(this.stateDir);
     this.gateway = new GatewaySupervisor({ stateDir: this.stateDir });
     this.registry = new CentralMcpRegistry({ stateDir: this.stateDir, cliPath: this.cliPath, cwd: this.cwd });
+    this.approvals = new ApprovalBroker({ stateDir: this.stateDir });
     this.state = this.stateStore.load();
 
     for (const custom of this.state.customAgents) {
@@ -891,6 +894,27 @@ export class PincullisDesktopBackend {
     return res;
   }
 
+  listApprovals(rawInput?: unknown): ApprovalRecord[] {
+    const schema = z.strictObject({ status: z.enum(["pending", "approved", "denied", "timeout"]).optional() }).default({});
+    const input = parseOrThrow(schema, rawInput ?? {}, "approvals.list.invalid");
+    return this.approvals.list(input);
+  }
+
+  decideApproval(rawInput: unknown): ApprovalRecord {
+    const schema = z.strictObject({
+      approvalId: z.string().min(1),
+      decision: z.enum(["approve", "deny"]),
+      expectedRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+      note: z.string().max(256).optional(),
+    });
+    const input = parseOrThrow(schema, rawInput, "approvals.decide.invalid");
+    return this.approvals.decide(input);
+  }
+
+  requestApprovalFromProxy(input: ApprovalRequestInput): Promise<ApprovalDecisionOutcome> {
+    return this.approvals.requestApproval(input);
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -1015,12 +1039,17 @@ export class PincullisDesktopBackend {
         return this.detectExternalChanges();
       case "resolveSyncConflict":
         return this.resolveSyncConflict(params);
+      case "listApprovals":
+        return this.listApprovals(params);
+      case "decideApproval":
+        return this.decideApproval(params);
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }
   }
 
   async shutdown(): Promise<void> {
+    this.approvals.closeAllAsDenied();
     await this.gateway.shutdown();
     this.persistState();
   }

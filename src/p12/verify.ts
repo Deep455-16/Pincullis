@@ -5,6 +5,7 @@ import { decide } from "../policy.js";
 import { staticUnpinnedReason } from "../scan.js";
 import type { RawDiscoveredServerEntry } from "./adapters.js";
 import { defaultTransportRegistry } from "./transports.js";
+import { isLoopbackGatewayUrl } from "./remote-gateway.js";
 import type { DesktopProtectionStatus, VerificationCheck, VerificationResult } from "./types.js";
 
 export interface VerifyServerOptions {
@@ -56,32 +57,45 @@ export async function verifyServerProtection(opts: VerifyServerOptions): Promise
   // 2. Transport support
   const transportAdapter = defaultTransportRegistry.get(entry.transport);
   if (!transportAdapter.supportedForProtection) {
+    // Allow remote Streamable HTTP / SSE to qualify ONLY when routed through a live loopback Pincullis gateway.
+    const isRemoteRouted =
+      (entry.transport === "streamable-http" || entry.transport === "sse") &&
+      Boolean(entry.behindPincullis && entry.endpoint && isLoopbackGatewayUrl(entry.endpoint));
+    if (!isRemoteRouted) {
+      checks.push({
+        id: "transport-supported",
+        label: "MCP transport enforcement support",
+        status: "fail",
+        detail: `transport "${entry.transport}" is direct/unrouted (UNPROTECTED); route through pincullis proxy-${entry.transport === "sse" ? "sse" : "http"}`,
+        rule: "transport.unsupported",
+      });
+      return {
+        serverId,
+        serverName: entry.name,
+        agentId: entry.agentId,
+        configPath: entry.configPath,
+        status: "UNPROTECTED",
+        reason: `direct ${entry.transport} endpoint is not routed through a Pincullis remote gateway`,
+        verifiedAt,
+        liveChecked: false,
+        checks,
+        notChecked,
+      };
+    }
     checks.push({
       id: "transport-supported",
       label: "MCP transport enforcement support",
-      status: "fail",
-      detail: `transport "${entry.transport}" is UNSUPPORTED / UNPROTECTED`,
-      rule: "transport.unsupported",
+      status: "pass",
+      detail: `${entry.transport} routed through loopback Pincullis remote gateway`,
     });
-    return {
-      serverId,
-      serverName: entry.name,
-      agentId: entry.agentId,
-      configPath: entry.configPath,
-      status: "UNPROTECTED",
-      reason: `transport "${entry.transport}" does not have an enforcing gateway adapter yet`,
-      verifiedAt,
-      liveChecked: false,
-      checks,
-      notChecked,
-    };
+  } else {
+    checks.push({
+      id: "transport-supported",
+      label: "MCP transport enforcement support",
+      status: "pass",
+      detail: "stdio proxy enforcement supported",
+    });
   }
-  checks.push({
-    id: "transport-supported",
-    label: "MCP transport enforcement support",
-    status: "pass",
-    detail: "stdio proxy enforcement supported",
-  });
 
   // 3. Gateway routing check (must invoke `pincullis run`)
   if (!entry.behindPincullis) {

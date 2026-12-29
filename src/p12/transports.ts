@@ -351,14 +351,14 @@ export class TransportRegistry {
     this.register(new StdioTransportAdapter());
     this.register(
       new RemoteUnsupportedTransportAdapter("streamable-http", [
-        "Streamable HTTP MCP gateway adapter is NOT yet implemented; P9 coordinator HTTP is distinct and does not protect remote MCP.",
-        "Marked UNSUPPORTED / UNPROTECTED until request/response enforcement, session auth, and TLS verification are implemented and tested.",
+        "Streamable HTTP protection is ONLY active when routed through `pincullis proxy-http` (`StreamableHttpMcpGateway`). Direct external endpoints remain UNPROTECTED.",
+        "P9 coordinator HTTP is distinct and does NOT protect remote MCP traffic.",
       ]),
     );
     this.register(
       new RemoteUnsupportedTransportAdapter("sse", [
-        "Legacy SSE MCP gateway adapter is NOT yet implemented; SSE connections are never silently downgraded to direct protected status.",
-        "Marked UNSUPPORTED / UNPROTECTED until session correlation, event-stream inspection, and auth enforcement are implemented and tested.",
+        "Legacy SSE protection is ONLY active when routed through `pincullis proxy-sse` (`LegacySseMcpGateway`). Direct external SSE endpoints remain UNPROTECTED.",
+        "Direct SSE endpoints are never silently treated as protected.",
       ]),
     );
     this.register(new UnknownTransportAdapter());

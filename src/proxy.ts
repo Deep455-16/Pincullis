@@ -16,6 +16,8 @@ import { readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { P8Authorizer, p8ReservedEnvNames } from "./p8.js";
 import { P9GatewayRuntime, p9ReservedEnvNames } from "./p9.js";
+import { sha256Hex } from "./p9/types.js";
+import { HttpApprovalClient } from "./p12/approvals.js";
 import { P10OperationsRuntime, p10ReservedEnvNames } from "./p10.js";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
@@ -338,6 +340,38 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
       const protectedPaths = [manifest.file];
       const decision = decide(toolPolicy, rule, args, manifest.dir, protectedPaths, { withheldSecrets });
       if ("block" in decision) return block(decision.block);
+
+      // Call-holding interactive approval gate when policy requires explicit approval.
+      if (toolPolicy.approval?.required) {
+        const aprUrl = process.env.PINCULLIS_APPROVAL_URL;
+        const aprToken = process.env.PINCULLIS_APPROVAL_TOKEN;
+        if (!aprUrl || !aprToken) {
+          return block({
+            rule: "approval.unavailable",
+            what: "interactive approval is required but no approval broker is attached",
+            fix: "connect via Pincullis Desktop approval broker or remove approval.required from manifest",
+          });
+        }
+        const client = new HttpApprovalClient(aprUrl, aprToken);
+        const requestHash = sha256Hex(canonical({ serverName, toolName: name, args: decision.args }));
+        const outcome = await client.requestApproval({
+          agentId: process.env.PINCULLIS_AGENT_ID ?? "stdio-client",
+          serverName,
+          toolName: name,
+          rule: `${rule}.approval`,
+          sanitizedSummary: `Call ${serverName}.${name} with keys: ${Object.keys(decision.args).join(", ") || "(none)"}`,
+          requestHash,
+          timeoutMs: toolPolicy.approval.timeout_ms,
+          reason: toolPolicy.approval.reason,
+        });
+        if (!outcome.approved) {
+          return block({
+            rule: outcome.rule,
+            what: outcome.reason,
+            fix: "approve the specific request in Pincullis Desktop before retrying",
+          });
+        }
+      }
 
       // Pin ancestor directory descriptors & inode identities for all checked path_args (T1).
       const pins: PinnedPath[] = [];

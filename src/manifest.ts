@@ -26,11 +26,18 @@ const sandboxConfigSchema = z.strictObject({
   deny_read: z.array(z.string()).default([]),
 });
 
+const toolApprovalSchema = z.strictObject({
+  required: z.boolean().default(false),
+  timeout_ms: z.number().int().min(1_000).max(300_000).default(30_000),
+  reason: z.string().max(256).optional(),
+});
+
 const tool = z.strictObject({
   path_args: z.array(z.string()).default([]),
   url_args: z.array(z.string()).default([]),
   args: z.array(z.string()).default([]), // declared free-text/structured args (validated & inspected)
   arg_rules: z.record(z.string(), argRuleSchema).optional(),
+  approval: toolApprovalSchema.optional(),
   allow: scope.prefault({}),
   deny: scope.prefault({}),
 });

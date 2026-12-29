@@ -148,6 +148,27 @@ export class PincullisDesktopServer {
           return;
         }
 
+        if (req.method === "POST" && url.pathname === "/api/approvals/request") {
+          const authHeader = req.headers.authorization ?? "";
+          if (!tokensMatch(`Bearer ${this.sessionToken}`, authHeader)) {
+            this.sendJson(res, 401, { error: { code: "UNAUTHORIZED", rule: "desktop.auth", message: "valid Bearer session token required" } });
+            return;
+          }
+          const body = (await this.readJsonBody(req)) as Record<string, unknown>;
+          const outcome = await this.options.backend.requestApprovalFromProxy({
+            agentId: String(body.agentId ?? "unknown"),
+            serverName: String(body.serverName ?? "unknown"),
+            toolName: String(body.toolName ?? "unknown"),
+            rule: String(body.rule ?? "approval"),
+            sanitizedSummary: String(body.sanitizedSummary ?? ""),
+            requestHash: String(body.requestHash ?? ""),
+            timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : 30_000,
+            reason: typeof body.reason === "string" ? body.reason : undefined,
+          });
+          this.sendJson(res, 200, outcome);
+          return;
+        }
+
         if (req.method === "POST" && url.pathname === "/api/rpc") {
           const authHeader = req.headers.authorization ?? "";
           const expected = `Bearer ${this.sessionToken}`;

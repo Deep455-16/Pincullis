@@ -31,7 +31,7 @@ import {
   verifyAllSecurityAudits,
   type P10Severity,
 } from "./p10.js";
-import { PincullisDesktopBackend, PincullisDesktopServer } from "./p12.js";
+import { LegacySseMcpGateway, PincullisDesktopBackend, PincullisDesktopServer, RemoteMcpSecurityGate, StreamableHttpMcpGateway } from "./p12.js";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -510,6 +510,58 @@ program
       const stop = () => {
         void Promise.all([server.close(), backend.shutdown()]).finally(resolvePromise);
       };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  });
+
+program
+  .command("proxy-http")
+  .description("run an authenticated loopback Streamable HTTP MCP gateway")
+  .requiredOption("-m, --manifest <file>", "manifest file")
+  .requiredOption("-s, --server <name>", "server name in manifest")
+  .requiredOption("--upstream <url>", "upstream MCP Streamable HTTP URL (https:// or loopback http://)")
+  .option("--auth-env <envVar>", "environment variable name containing upstream Bearer token")
+  .option("--port <port>", "loopback port (0 for ephemeral)", "0")
+  .action(async (opts: { manifest: string; server: string; upstream: string; authEnv?: string; port: string }) => {
+    const manifest = loadManifest(opts.manifest);
+    const gate = new RemoteMcpSecurityGate({
+      manifest,
+      serverName: opts.server,
+      upstreamUrl: opts.upstream,
+      upstreamAuthEnv: opts.authEnv,
+    });
+    const gw = new StreamableHttpMcpGateway({ gate, host: "127.0.0.1", port: Number(opts.port) });
+    const info = await gw.start();
+    console.log(JSON.stringify({ url: info.url, host: info.host, port: info.port, transport: "streamable-http", tokenConfigured: true }));
+    await new Promise<void>((r) => {
+      const stop = () => void gw.close().finally(r);
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  });
+
+program
+  .command("proxy-sse")
+  .description("run an authenticated loopback legacy SSE MCP gateway")
+  .requiredOption("-m, --manifest <file>", "manifest file")
+  .requiredOption("-s, --server <name>", "server name in manifest")
+  .requiredOption("--upstream <url>", "upstream MCP HTTP endpoint (https:// or loopback http://)")
+  .option("--auth-env <envVar>", "environment variable name containing upstream Bearer token")
+  .option("--port <port>", "loopback port (0 for ephemeral)", "0")
+  .action(async (opts: { manifest: string; server: string; upstream: string; authEnv?: string; port: string }) => {
+    const manifest = loadManifest(opts.manifest);
+    const gate = new RemoteMcpSecurityGate({
+      manifest,
+      serverName: opts.server,
+      upstreamUrl: opts.upstream,
+      upstreamAuthEnv: opts.authEnv,
+    });
+    const gw = new LegacySseMcpGateway({ gate, host: "127.0.0.1", port: Number(opts.port) });
+    const info = await gw.start();
+    console.log(JSON.stringify({ url: info.url, host: info.host, port: info.port, transport: "sse", tokenConfigured: true }));
+    await new Promise<void>((r) => {
+      const stop = () => void gw.close().finally(r);
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
     });
