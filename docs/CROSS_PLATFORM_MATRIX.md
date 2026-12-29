@@ -20,9 +20,9 @@
 
 | Transport | Gateway Enforcement | Status |
 |---|---|---|
-| `stdio` | Full P1–P11 enforcement | **SUPPORTED** |
-| `streamable-http` | Not yet implemented | **UNSUPPORTED / UNPROTECTED** |
-| `sse` | Not yet implemented | **UNSUPPORTED / UNPROTECTED** |
+| `stdio` | Full P1–P11 + approvals + semantic enforcement | **SUPPORTED** |
+| `streamable-http` | Enforced via `pincullis proxy-http` (`StreamableHttpMcpGateway`) | **SUPPORTED (via gateway)**; direct external URLs stay `UNPROTECTED` |
+| `sse` | Enforced via `pincullis proxy-sse` (`LegacySseMcpGateway`) | **SUPPORTED (via gateway)**; direct external URLs stay `UNPROTECTED` |
 
 ## Built-in IDE Adapters
 

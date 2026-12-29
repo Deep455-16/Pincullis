@@ -27,9 +27,14 @@ Pincullis Desktop is a cross-platform MCP security control center (macOS, Window
 - [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
 - [Developer Guide](docs/DEVELOPER_GUIDE.md)
 - [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
+- [Centralized MCP Management & Sync](docs/CENTRALIZED_MANAGEMENT.md)
+- [Remote Transports & Interactive Approvals](docs/REMOTE_TRANSPORTS_AND_APPROVALS.md)
+- [Privacy & Accessibility](docs/PRIVACY_AND_ACCESSIBILITY.md)
+- [SIEM & Distributed Security](docs/SIEM_AND_DISTRIBUTED.md)
+- [Formal Limitation Register](LIMITATION_REGISTER.md)
 - [P12 Completion Report](P12_COMPLETION_REPORT.md)
 
-> **Honest current limitations:** Only `stdio` MCP transport is enforced by the gateway (Streamable HTTP and legacy SSE remain `UNSUPPORTED / UNPROTECTED`). P9 coordinator HTTP is not remote MCP transport. Interactive call-holding approvals are not yet enforced by the stdio gateway. Code signing and notarization are not configured.
+> **Honest current limitations:** Direct external HTTP/SSE endpoints remain `UNPROTECTED` unless routed through `pincullis proxy-http` / `proxy-sse`. Windows lacks OS-level process sandboxing and kernel `O_NOFOLLOW` (fails closed on `sandbox.mode: "required"`). Code signing/notarization, KMS/HSM credentials, and active-active Raft consensus are not configured/implemented. See [LIMITATION_REGISTER.md](LIMITATION_REGISTER.md).
 
 For your own server:
 
