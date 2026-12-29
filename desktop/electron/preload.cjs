@@ -46,12 +46,22 @@ const ALLOWED_METHODS = new Set([
   "getSiemStatus",
   "configureSiem",
   "flushSiem",
+  "evaluateProtectionGates",
+  "emergencyShutdown",
+  "clearEmergencyShutdown",
+  "revokeIntegrationAuthorization",
+  "restoreIntegrationAuthorization",
+  "runDiagnostics",
+  "runRecoveryAction",
+  "getThreatDetectionSummary",
 ]);
 
 contextBridge.exposeInMainWorld("pincullisApi", {
+  getStatus: () => ipcRenderer.invoke("pincullis:status"),
+  reinitialize: () => ipcRenderer.invoke("pincullis:reinitialize"),
   invoke: (method, params) => {
     if (typeof method !== "string" || !ALLOWED_METHODS.has(method)) {
-      return Promise.reject(new Error(`Disallowed Pincullis IPC method: ${String(method)}`));
+      return Promise.reject(new Error(`METHOD_NOT_ALLOWED: Disallowed Pincullis IPC method: ${String(method)}`));
     }
     return ipcRenderer.invoke("pincullis:invoke", method, params);
   },

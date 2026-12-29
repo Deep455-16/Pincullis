@@ -17,10 +17,13 @@ function contrastRatio(fg: string, bg: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-describe("Milestone H: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
-  it("provides skip-link, landmarks, ARIA roles, Escape modal close, and collapsible nav", () => {
+describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
+  it("provides skip-link, landmarks, lifecycle overlay, appbar, 12 nav sections, and keyboard navigation", () => {
     const html = readFileSync(resolve(process.cwd(), "desktop/ui/index.html"), "utf8");
     expect(html).toContain('class="skip-link"');
+    expect(html).toContain('id="lifecycle-overlay"');
+    expect(html).toContain('id="appbar"');
+    expect(html).toContain('id="appbar-lockdown-btn"');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
@@ -31,11 +34,29 @@ describe("Milestone H: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
     expect(appSrc).toContain('e.key === "Escape"');
     expect(appSrc).toContain('e.key === "ArrowDown"');
     expect(appSrc).toContain("prefers-color-scheme: light");
+    // All 12 Control Center sections
+    for (const label of [
+      "Overview",
+      "IDEs & Agents",
+      "MCP Server Registry",
+      "Security Policies",
+      "Protection Gates",
+      "Gateway Operations",
+      "Approvals",
+      "Security Events",
+      "Audit & Evidence",
+      "Threat Detection",
+      "Diagnostics",
+      "Settings",
+    ]) {
+      expect(appSrc).toContain(`label: "${label}"`);
+    }
     // Non-color indicators paired with status text
     expect(appSrc).toContain("✓");
     expect(appSrc).toContain("▲");
     expect(appSrc).toContain("✕");
     expect(appSrc).toContain("Privacy Disclosure:");
+    expect(appSrc).toContain("Reinitialize Backend");
   });
 
   it("meets WCAG 2.2 AA contrast ratio (>= 4.5:1) in both dark and light palettes", () => {

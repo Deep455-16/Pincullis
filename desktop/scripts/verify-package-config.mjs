@@ -17,6 +17,7 @@ requireFile("package.json");
 requireFile("tsconfig.json");
 requireFile("electron-builder.yml");
 requireFile("electron/main.mjs");
+requireFile("electron/ipc-dispatcher.mjs");
 requireFile("electron/preload.cjs");
 requireFile("scripts/generate-icons.mjs");
 requireFile("scripts/stage-engine.mjs");
@@ -57,9 +58,26 @@ if (errors.length === 0) {
   if (!mainSrc.includes("--smoke-test")) errors.push("Electron main.mjs must support --smoke-test verification mode");
   if (!mainSrc.includes("--smoke-out=")) errors.push("Electron main.mjs must support --smoke-out= JSON report output");
 
+  if (!mainSrc.includes("DesktopIpcDispatcher")) errors.push("Electron main.mjs must use DesktopIpcDispatcher");
+  if (mainSrc.includes("return backend.dispatch(")) errors.push("Electron main.mjs must not call raw backend.dispatch() directly");
+
   const preloadSrc = readFileSync(resolve(desktopRoot, "electron/preload.cjs"), "utf8");
   if (!preloadSrc.includes("contextBridge.exposeInMainWorld")) errors.push("preload.cjs must use contextBridge.exposeInMainWorld");
   if (!preloadSrc.includes("ALLOWED_METHODS")) errors.push("preload.cjs must enforce ALLOWED_METHODS allowlist");
+  if (!preloadSrc.includes("pincullis:status")) errors.push("preload.cjs must expose pincullis:status");
+  if (!preloadSrc.includes("pincullis:reinitialize")) errors.push("preload.cjs must expose pincullis:reinitialize");
+
+  const typesSrc = readFileSync(resolve(repoRoot, "src/p12/types.ts"), "utf8");
+  const typesMatch = typesSrc.match(/export const ALLOWED_DESKTOP_METHODS = \[([\s\S]*?)\] as const;/);
+  const preloadMatch = preloadSrc.match(/const ALLOWED_METHODS = new Set\(\[([\s\S]*?)\]\);/);
+  const extractNames = (blk) => (blk ? [...blk.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort() : []);
+  const typesMethods = extractNames(typesMatch?.[1]);
+  const preloadMethods = extractNames(preloadMatch?.[1]);
+  if (JSON.stringify(typesMethods) !== JSON.stringify(preloadMethods)) {
+    const missingInPreload = typesMethods.filter((m) => !preloadMethods.includes(m));
+    const extraInPreload = preloadMethods.filter((m) => !typesMethods.includes(m));
+    errors.push(`IPC method allowlist mismatch between src/p12/types.ts and preload.cjs (missingInPreload=[${missingInPreload.join(",")}], extraInPreload=[${extraInPreload.join(",")}])`);
+  }
 
   const builderCfg = readFileSync(resolve(desktopRoot, "electron-builder.yml"), "utf8");
   for (const needle of [

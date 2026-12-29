@@ -3,18 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Pincullis Desktop — Universal MCP Security Control Center</title>
+  <title>Pincullis Desktop — Enterprise MCP Security Control Center</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div id="lifecycle-overlay" class="lifecycle-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="lifecycle-title"></div>
   <div id="app" class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">P</div>
-        <div>
+        <div class="brand-text">
           <div class="brand-name">Pincullis</div>
-          <div class="brand-sub">MCP Security Desktop</div>
+          <div class="brand-sub" id="brand-version">MCP Security Control Center</div>
         </div>
         <button id="nav-collapse-btn" class="btn btn-ghost btn-sm nav-collapse-btn" type="button" aria-expanded="true" aria-controls="nav" aria-label="Toggle navigation menu">Menu</button>
       </div>
@@ -25,15 +26,25 @@
       </div>
     </aside>
     <main class="main" id="main-content" tabindex="-1">
+      <div class="appbar" id="appbar" role="region" aria-label="Global operational status">
+        <div class="appbar-left" id="appbar-status">
+          <span class="badge badge-unknown">? INITIALIZING</span>
+        </div>
+        <div class="appbar-right">
+          <button id="appbar-approvals-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Open pending approvals">Approvals: 0</button>
+          <button id="appbar-lockdown-btn" class="btn btn-danger btn-sm" type="button" aria-label="Emergency shutdown">Emergency Shutdown</button>
+          <button id="appbar-settings-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Open settings">Settings</button>
+        </div>
+      </div>
       <header class="topbar">
         <div>
           <h1 id="view-title" class="view-title">Overview</h1>
-          <p id="view-subtitle" class="view-subtitle">Real-time MCP security status across all connected AI environments.</p>
+          <p id="view-subtitle" class="view-subtitle">Fail-closed MCP security control center across connected AI environments.</p>
         </div>
         <div id="topbar-actions" class="topbar-actions"></div>
       </header>
       <section id="view-body" class="view-body" aria-live="polite">
-        <div class="empty-state">Loading Pincullis Desktop...</div>
+        <div class="empty-state">Initializing Pincullis security backend...</div>
       </section>
     </main>
   </div>

@@ -25,6 +25,14 @@ import { SiemExporter, type SiemStatusSnapshot } from "./siem.js";
 import { assessBypassPosture, isolateCredentialsFromConfig, SecretVaultStore, type BypassPostureReport } from "./bypass-mitigation.js";
 import { ApprovalBroker, type ApprovalRecord, type ApprovalRequestInput, type ApprovalDecisionOutcome } from "./approvals.js";
 import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
+import {
+  buildThreatDetectionSummary,
+  evaluateProtectionGates,
+  runSubsystemDiagnostics,
+  type DiagnosticsReport,
+  type ProtectionGateOverview,
+  type ThreatDetectionSummary,
+} from "./protection-gate.js";
 import { defaultTransportRegistry, TransportRegistry } from "./transports.js";
 import {
   activateProtectionInputSchema,
@@ -256,10 +264,10 @@ export class PincullisDesktopBackend {
       stateDir: this.stateDir,
       codeSigningConfigured: Boolean(process.env.PINCULLIS_CODE_SIGNING_CONFIGURED === "1"),
       limitations: [
-        "Only stdio MCP transport is currently enforced by the Pincullis gateway; Streamable HTTP and legacy SSE remain UNSUPPORTED / UNPROTECTED.",
+        "Direct external Streamable HTTP and legacy SSE endpoints remain UNPROTECTED unless routed through `pincullis proxy-http` / `proxy-sse`.",
         "P9 coordinator HTTP is for gateway-to-gateway coordination and is NOT remote MCP transport protection.",
-        "Interactive call-holding approvals are not implemented in the current stdio gateway.",
-        "Pincullis cannot prevent direct upstream bypass if an AI client is configured to bypass `pincullis run`.",
+        "Unattached CLI stdio proxies fail closed (`approval.unavailable`) when `approval.required: true` is configured without a live approval broker.",
+        "Pincullis cannot prevent direct upstream bypass if an AI client launches an executable directly under the same OS user.",
       ],
     };
   }
@@ -949,6 +957,171 @@ export class PincullisDesktopBackend {
     return this.siem.flush();
   }
 
+  async evaluateProtectionGates(): Promise<ProtectionGateOverview> {
+    if (this.lastAgents.length === 0) await this.discoverAgents();
+    const bypass = await this.assessBypassPosture();
+    return evaluateProtectionGates({
+      backendReady: true,
+      ipcReady: true,
+      emergencyShutdown: Boolean(this.state.emergencyShutdown),
+      emergencyReason: this.state.emergencyReason,
+      revokedServerIds: new Set(this.state.revokedServerIds ?? []),
+      agents: this.lastAgents,
+      servers: this.lastServers,
+      registry: this.registry.getSnapshot(),
+      gateway: this.getGatewayStatus(),
+      audit: this.getAuditStatus(),
+      bypass,
+    });
+  }
+
+  emergencyShutdown(rawInput?: unknown): { emergencyShutdown: boolean; emergencyReason: string; deniedApprovals: boolean } {
+    const schema = z.strictObject({
+      reason: z.string().min(1).max(512).default("Manual emergency shutdown triggered from Control Center"),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "gate.emergency-shutdown.invalid");
+    this.state.emergencyShutdown = true;
+    this.state.emergencyReason = input.reason;
+    this.approvals.closeAllAsDenied();
+    this.gateway.stopMonitor();
+    this.persistState();
+    return {
+      emergencyShutdown: true,
+      emergencyReason: input.reason,
+      deniedApprovals: true,
+    };
+  }
+
+  clearEmergencyShutdown(rawInput?: unknown): { emergencyShutdown: boolean; note: string } {
+    const schema = z.strictObject({
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    parseOrThrow(schema, rawInput, "gate.clear-lockdown.invalid");
+    this.state.emergencyShutdown = false;
+    this.state.emergencyReason = undefined;
+    // Require fresh verification after leaving lockdown — never keep stale PROTECTED badges.
+    this.state.lastVerificationByServer = {};
+    this.persistState();
+    return {
+      emergencyShutdown: false,
+      note: "Emergency lockdown cleared. Cached verifications reset; run Verify All to confirm protection.",
+    };
+  }
+
+  revokeIntegrationAuthorization(rawInput: unknown): { serverId: string; revoked: boolean } {
+    const schema = z.strictObject({
+      serverId: z.string().min(1).max(512),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "gate.revoke.invalid");
+    const next = new Set(this.state.revokedServerIds ?? []);
+    next.add(input.serverId);
+    this.state.revokedServerIds = [...next];
+    delete this.state.lastVerificationByServer[input.serverId];
+    this.persistState();
+    return { serverId: input.serverId, revoked: true };
+  }
+
+  restoreIntegrationAuthorization(rawInput: unknown): { serverId: string; revoked: boolean; note: string } {
+    const schema = z.strictObject({
+      serverId: z.string().min(1).max(512),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "gate.restore.invalid");
+    this.state.revokedServerIds = (this.state.revokedServerIds ?? []).filter((id) => id !== input.serverId);
+    this.persistState();
+    return {
+      serverId: input.serverId,
+      revoked: false,
+      note: "Authorization restored. Run live verification before treating this integration as PROTECTED.",
+    };
+  }
+
+  async runDiagnostics(): Promise<DiagnosticsReport> {
+    if (this.lastAgents.length === 0) await this.discoverAgents();
+    return runSubsystemDiagnostics({
+      backendReady: true,
+      ipcReady: true,
+      emergencyShutdown: Boolean(this.state.emergencyShutdown),
+      emergencyReason: this.state.emergencyReason,
+      agents: this.lastAgents,
+      servers: this.lastServers,
+      registry: this.registry.getSnapshot(),
+      gateway: this.getGatewayStatus(),
+      audit: this.getAuditStatus(),
+      siem: this.getSiemStatus(),
+      stateDir: this.stateDir,
+      transports: this.transports.list(),
+    });
+  }
+
+  async runRecoveryAction(rawInput: unknown): Promise<{ action: string; ok: boolean; detail: string }> {
+    const schema = z.strictObject({
+      action: z.enum([
+        "restart-gateway-monitor",
+        "rediscover-agents",
+        "revalidate-policies",
+        "reconcile-registry",
+        "reverify-all",
+      ]),
+    });
+    const input = parseOrThrow(schema, rawInput, "diagnostics.recovery.invalid");
+    if (input.action === "restart-gateway-monitor") {
+      this.gateway.stopMonitor();
+      this.gateway.startMonitor();
+      const gw = this.gateway.getStatus();
+      return { action: input.action, ok: gw.healthy, detail: `Gateway monitor restarted (healthy=${gw.healthy})` };
+    }
+    if (input.action === "rediscover-agents") {
+      const res = await this.discoverAgents({});
+      return { action: input.action, ok: true, detail: `Rediscovered ${res.agents.length} agent(s) and ${res.servers.length} server(s)` };
+    }
+    if (input.action === "revalidate-policies") {
+      let valid = 0;
+      let invalid = 0;
+      for (const s of this.lastServers) {
+        if (!s.manifestPath) continue;
+        try {
+          if (!existsSync(s.manifestPath)) {
+            invalid++;
+            continue;
+          }
+          const raw = await import("node:fs").then((fs) => fs.readFileSync(s.manifestPath!, "utf8"));
+          if (validatePolicyYaml(raw).valid) valid++;
+          else invalid++;
+        } catch {
+          invalid++;
+        }
+      }
+      return {
+        action: input.action,
+        ok: invalid === 0,
+        detail: `Validated ${valid + invalid} manifest(s): ${valid} valid, ${invalid} invalid (no policies weakened)`,
+      };
+    }
+    if (input.action === "reconcile-registry") {
+      const changes = this.detectExternalChanges();
+      return { action: input.action, ok: true, detail: `Checked central registry for external edits (${changes.length} conflict(s)/drift detected)` };
+    }
+    const ver = await this.verifyProtection({ live: false });
+    return { action: input.action, ok: true, detail: `Re-verified ${ver.length} integration(s) (no policies weakened)` };
+  }
+
+  async getThreatDetectionSummary(): Promise<ThreatDetectionSummary> {
+    if (this.lastAgents.length === 0) await this.discoverAgents();
+    const events = this.getSecurityEvents({ limit: 500, offset: 0 }).events;
+    const bypass = await this.assessBypassPosture();
+    const pendingApprovals = this.approvals.list({ status: "pending" }).length;
+    return buildThreatDetectionSummary({
+      events,
+      bypass,
+      registry: this.registry.getSnapshot(),
+      revokedServerIds: new Set(this.state.revokedServerIds ?? []),
+      pendingApprovals,
+    });
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -1087,6 +1260,22 @@ export class PincullisDesktopBackend {
         return this.configureSiem(params);
       case "flushSiem":
         return this.flushSiem();
+      case "evaluateProtectionGates":
+        return this.evaluateProtectionGates();
+      case "emergencyShutdown":
+        return this.emergencyShutdown(params);
+      case "clearEmergencyShutdown":
+        return this.clearEmergencyShutdown(params);
+      case "revokeIntegrationAuthorization":
+        return this.revokeIntegrationAuthorization(params);
+      case "restoreIntegrationAuthorization":
+        return this.restoreIntegrationAuthorization(params);
+      case "runDiagnostics":
+        return this.runDiagnostics();
+      case "runRecoveryAction":
+        return this.runRecoveryAction(params);
+      case "getThreatDetectionSummary":
+        return this.getThreatDetectionSummary();
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }

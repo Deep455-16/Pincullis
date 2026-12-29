@@ -1,13 +1,17 @@
-import { callBackend } from "./api.js";
+import { callBackend, getLifecycleStatus, reinitializeBackend, type IpcLifecycleStatus } from "./api.js";
 
 type ViewId =
   | "overview"
   | "environments"
   | "servers"
   | "policies"
+  | "gates"
   | "gateway"
-  | "activity"
-  | "alerts"
+  | "approvals"
+  | "events"
+  | "audit"
+  | "threats"
+  | "diagnostics"
   | "settings";
 
 interface OverviewData {
@@ -81,6 +85,68 @@ interface ServerData {
   protectionStatus: string;
   statusReason: string;
   knownLimitations: string[];
+}
+
+interface GateCriteriaCheck { id: string; label: string; status: string; detail: string }
+interface IntegrationGateRecord {
+  integrationKey: string;
+  agentId: string;
+  agentDisplayName: string;
+  serverId: string;
+  serverName: string;
+  category: string;
+  transport: string;
+  state: string;
+  discoveryStatus: string;
+  configStatus: string;
+  gatewayRoutingStatus: string;
+  policyStatus: string;
+  verificationStatus: string;
+  manifestPath?: string;
+  lastHealthCheckAt: string;
+  lastVerifiedAt?: string;
+  lastFailure?: string;
+  riskExplanation: string;
+  remediations: string[];
+  revoked: boolean;
+}
+interface GateOverviewData {
+  globalState: string;
+  operationalMode: "enforce" | "emergency-lockdown";
+  emergencyShutdown: boolean;
+  emergencyReason?: string;
+  evaluatedAt: string;
+  criteriaChecks: GateCriteriaCheck[];
+  summaryCounts: Record<string, number>;
+  integrations: IntegrationGateRecord[];
+}
+
+interface DiagnosticsData {
+  overallStatus: string;
+  checkedAt: string;
+  subsystems: Array<{
+    id: string;
+    name: string;
+    status: string;
+    lastCheck: string;
+    detail: string;
+    error?: string;
+    recoveryAction?: string;
+  }>;
+}
+
+interface ThreatSummaryData {
+  generatedAt: string;
+  totalEvents: number;
+  blockedCalls: number;
+  policyViolations: number;
+  p7Detections: number;
+  configDriftCount: number;
+  bypassRiskCount: number;
+  revokedCount: number;
+  pendingApprovals: number;
+  recentThreats: Array<{ eventId: string; timestamp: string; source: string; server: string; tool?: string; decision: string; severity: string; rule: string; reason: string }>;
+  notes: string[];
 }
 
 interface ApprovalData {
@@ -158,20 +224,26 @@ interface GeneratedPolicy {
 interface SettingsData {
   theme: "system" | "light" | "dark";
   minimizeToTray: boolean;
-  defaultPolicyPreset: string;
+  autoCheckUpdates: boolean;
   firstRunCompleted: boolean;
   firstRunStep: number;
+  defaultPolicyPreset: string;
+  advancedMode?: boolean;
 }
 
-const NAV_ITEMS: Array<{ id: ViewId; label: string; subtitle: string }> = [
-  { id: "overview", label: "Overview", subtitle: "Live MCP protection posture across all connected IDEs." },
-  { id: "environments", label: "IDEs & Agents", subtitle: "Discover environments, connect clients, and resolve config sync conflicts." },
-  { id: "servers", label: "MCP Servers", subtitle: "Centralized MCP management: add, import, assign, protect, and verify." },
-  { id: "policies", label: "Security Policies", subtitle: "Visual policy editor with semantic presets and YAML inspection." },
-  { id: "gateway", label: "Gateway", subtitle: "stdio, Streamable HTTP, Legacy SSE gateways, bypass posture, and OS sandboxing." },
-  { id: "activity", label: "Activity & Audit", subtitle: "Sanitized security events, hash-chain verification, and evidence export." },
-  { id: "alerts", label: "Alerts", subtitle: "Pending call-holding interactive approvals and security notifications." },
-  { id: "settings", label: "Settings", subtitle: "Themes, privacy controls, opt-in SIEM export, and update verification." },
+const NAV_ITEMS: Array<{ id: ViewId; icon: string; label: string; subtitle: string }> = [
+  { id: "overview", icon: "◈", label: "Overview", subtitle: "Live fail-closed MCP security posture across connected AI environments." },
+  { id: "environments", icon: "⌘", label: "IDEs & Agents", subtitle: "Discover environments, connect clients, and resolve config sync conflicts." },
+  { id: "servers", icon: "⊞", label: "MCP Server Registry", subtitle: "Centralized MCP registry: add, import, assign, protect, and verify." },
+  { id: "policies", icon: "⛨", label: "Security Policies", subtitle: "Visual policy presets, diff validation, YAML editor, and rollback history." },
+  { id: "gates", icon: "⊘", label: "Protection Gates", subtitle: "Authoritative fail-closed gate state for every IDE-to-MCP integration." },
+  { id: "gateway", icon: "⇄", label: "Gateway Operations", subtitle: "stdio, Streamable HTTP, Legacy SSE gateways, bypass posture, and sandboxing." },
+  { id: "approvals", icon: "✓", label: "Approvals", subtitle: "Call-holding interactive approvals bound to request identity (default DENY)." },
+  { id: "events", icon: "≡", label: "Security Events", subtitle: "Searchable sanitized security event log with rule references and explanations." },
+  { id: "audit", icon: "⌺", label: "Audit & Evidence", subtitle: "HMAC hash-chain verification, checkpoints, backups, and evidence export." },
+  { id: "threats", icon: "▲", label: "Threat Detection", subtitle: "Real P7 detections, policy violations, configuration drift, and bypass risks." },
+  { id: "diagnostics", icon: "⚕", label: "Diagnostics", subtitle: "15-subsystem health checks and controlled fail-closed recovery actions." },
+  { id: "settings", icon: "⚙", label: "Settings", subtitle: "Appearance, privacy disclosures, Advanced mode, and opt-in SIEM export." },
 ];
 
 const CATEGORIES = ["all", "filesystem", "browser", "database", "github", "git", "cloud", "terminal", "api-http", "custom"];
@@ -191,6 +263,7 @@ let policyState: { serverId: string; preset: string; yaml: string; manifestPath:
 };
 let lastFocusedBeforeModal: HTMLElement | null = null;
 let wizardStep = 0;
+let lastKnownLockdown = false;
 
 function esc(value: unknown): string {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -199,13 +272,13 @@ function esc(value: unknown): string {
 /** Accessible badge: ALWAYS pairs text + non-color symbol so color is never the sole indicator. */
 function statusBadge(status: string): string {
   const s = status.toUpperCase();
-  if (["PROTECTED", "PASS", "HEALTHY", "OK", "ALLOW", "RUNNING", "IN-SYNC", "APPROVED", "HARDENED", "DELIVERED"].includes(s)) {
+  if (["PROTECTED", "PASS", "HEALTHY", "OK", "ALLOW", "RUNNING", "IN-SYNC", "APPROVED", "HARDENED", "DELIVERED", "VERIFIED", "VALID", "READY", "ENFORCE"].includes(s)) {
     return `<span class="badge badge-ok"><span aria-hidden="true">✓</span> ${esc(s)}</span>`;
   }
-  if (["PARTIALLY_PROTECTED", "WARN", "MEDIUM", "OBSERVE", "STALE", "PENDING", "DRIFTED", "MODERATE"].includes(s)) {
+  if (["PARTIALLY_PROTECTED", "WARN", "MEDIUM", "OBSERVE", "STALE", "PENDING", "DRIFTED", "MODERATE", "DEGRADED", "PARTIAL", "DRIFT", "UNVERIFIED", "INITIALIZING"].includes(s)) {
     return `<span class="badge badge-warn"><span aria-hidden="true">▲</span> ${esc(s)}</span>`;
   }
-  if (["UNPROTECTED", "FAIL", "HIGH", "CRITICAL", "BLOCK", "CRASHED", "ERROR", "CONFLICT", "DENIED", "EXPOSED", "FAILED", "TIMEOUT"].includes(s)) {
+  if (["UNPROTECTED", "FAIL", "HIGH", "CRITICAL", "BLOCK", "BLOCKED", "CRASHED", "ERROR", "CONFLICT", "DENIED", "EXPOSED", "FAILED", "TIMEOUT", "INVALID", "EMERGENCY-LOCKDOWN", "STOPPED"].includes(s)) {
     return `<span class="badge badge-danger"><span aria-hidden="true">✕</span> ${esc(s)}</span>`;
   }
   return `<span class="badge badge-unknown"><span aria-hidden="true">?</span> ${esc(s)}</span>`;
@@ -260,11 +333,69 @@ function applyTheme(theme: "system" | "dark" | "light"): void {
   }
 }
 
-function renderNav(pendingApprovals = 0): void {
+function showLifecycleOverlay(st: IpcLifecycleStatus): void {
+  const overlay = document.getElementById("lifecycle-overlay")!;
+  overlay.classList.remove("hidden");
+  const isInit = st.state === "INITIALIZING" || st.state === "UNINITIALIZED";
+  overlay.innerHTML = `
+    <div class="lifecycle-card">
+      <div class="card-header">
+        <h2 id="lifecycle-title" class="card-title" style="font-size:18px">${isInit ? "Initializing Pincullis Security Backend" : "Security Backend Unavailable (Fail-Closed)"}</h2>
+        ${statusBadge(st.state)}
+      </div>
+      <p>${isInit
+        ? "Pincullis is starting the authoritative security engine and IPC dispatcher. Dashboard controls remain locked until verification completes."
+        : "The management backend or IPC dispatcher is not ready. In accordance with fail-closed policy, the control center will not display unverified status or authorize operations while unavailable."}</p>
+      ${st.error ? `<div class="notice notice-danger"><strong>${esc(st.error.code)}:</strong> ${esc(st.error.message)}</div>` : ""}
+      <div class="row-actions">
+        <button class="btn btn-primary" id="lc-retry" type="button">Reinitialize Backend</button>
+        <button class="btn" id="lc-refresh" type="button">Recheck Status</button>
+      </div>
+    </div>
+  `;
+  overlay.querySelector("#lc-retry")?.addEventListener("click", async () => {
+    try {
+      const next = await reinitializeBackend();
+      if (next.ready) {
+        hideLifecycleOverlay();
+        await initAfterReady();
+      } else {
+        showLifecycleOverlay(next);
+      }
+    } catch (e) {
+      showLifecycleOverlay({
+        state: "FAILED",
+        ready: false,
+        initializing: false,
+        error: { code: "BACKEND_INIT_FAILED", message: e instanceof Error ? e.message : String(e), at: new Date().toISOString() },
+      });
+    }
+  });
+  overlay.querySelector("#lc-refresh")?.addEventListener("click", async () => {
+    const next = await getLifecycleStatus();
+    if (next.ready) {
+      hideLifecycleOverlay();
+      await initAfterReady();
+    } else {
+      showLifecycleOverlay(next);
+    }
+  });
+}
+
+function hideLifecycleOverlay(): void {
+  const overlay = document.getElementById("lifecycle-overlay");
+  if (!overlay) return;
+  overlay.classList.add("hidden");
+  overlay.innerHTML = "";
+}
+
+function renderNav(pendingApprovals = 0, blockedGates = 0): void {
   const nav = document.getElementById("nav")!;
   nav.innerHTML = NAV_ITEMS.map((item) => {
-    const pill = item.id === "alerts" && pendingApprovals > 0 ? `<span class="badge badge-warn">${pendingApprovals}</span>` : "";
-    return `<button class="nav-item ${item.id === currentView ? "active" : ""}" role="tab" aria-selected="${item.id === currentView}" data-view="${item.id}" type="button"><span>${esc(item.label)}</span>${pill}</button>`;
+    let pill = "";
+    if (item.id === "approvals" && pendingApprovals > 0) pill = `<span class="badge badge-warn">${pendingApprovals}</span>`;
+    if (item.id === "gates" && blockedGates > 0) pill = `<span class="badge badge-danger">${blockedGates}</span>`;
+    return `<button class="nav-item ${item.id === currentView ? "active" : ""}" role="tab" aria-selected="${item.id === currentView}" data-view="${item.id}" type="button"><span class="nav-label"><span class="nav-icon" aria-hidden="true">${item.icon}</span>${esc(item.label)}</span>${pill}</button>`;
   }).join("");
   const buttons = [...nav.querySelectorAll("[data-view]")] as HTMLButtonElement[];
   buttons.forEach((btn, idx) => {
@@ -291,27 +422,76 @@ function setHeader(view: ViewId, actionsHtml = ""): void {
   document.getElementById("topbar-actions")!.innerHTML = actionsHtml;
 }
 
+async function refreshAppBar(): Promise<void> {
+  try {
+    const [gates, gw, ov, approvals] = await Promise.all([
+      callBackend<GateOverviewData>("evaluateProtectionGates"),
+      callBackend<GatewayData>("getGatewayStatus"),
+      callBackend<OverviewData>("getOverview"),
+      callBackend<ApprovalData[]>("listApprovals", { status: "pending" }),
+    ]);
+    lastKnownLockdown = gates.emergencyShutdown;
+    const bv = document.getElementById("brand-version");
+    if (bv) bv.textContent = `Control Center v${ov.version}`;
+    const statusEl = document.getElementById("appbar-status");
+    if (statusEl) {
+      statusEl.innerHTML = [
+        statusBadge(gates.globalState),
+        statusBadge(gates.operationalMode),
+        statusBadge(gw.healthy ? "HEALTHY" : "DEGRADED"),
+        `<span class="appbar-meta">IDEs: ${ov.discoveredIdeCount} · Integrations: ${gates.integrations.length}</span>`,
+      ].join(" ");
+    }
+    const apBtn = document.getElementById("appbar-approvals-btn");
+    if (apBtn) apBtn.textContent = `Approvals: ${approvals.length}`;
+    const ldBtn = document.getElementById("appbar-lockdown-btn");
+    if (ldBtn) {
+      ldBtn.textContent = gates.emergencyShutdown ? "Clear Lockdown" : "Emergency Shutdown";
+      ldBtn.className = gates.emergencyShutdown ? "btn btn-primary btn-sm" : "btn btn-danger btn-sm";
+    }
+    renderNav(approvals.length, gates.summaryCounts.BLOCKED ?? 0);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/BACKEND_NOT_READY|BACKEND_INIT_FAILED|DISPATCHER_UNAVAILABLE|BACKEND_SHUTTING_DOWN/.test(msg)) {
+      const st = await getLifecycleStatus();
+      showLifecycleOverlay(st);
+    }
+  }
+}
+
 async function renderOverview(body: HTMLElement): Promise<void> {
   setHeader("overview", `<button class="btn" id="ov-discover" type="button">Discover IDEs</button><button class="btn btn-primary" id="ov-verify" type="button">Verify All</button>`);
-  const ov = await callBackend<OverviewData>("getOverview");
-  const approvals = await callBackend<ApprovalData[]>("listApprovals", { status: "pending" });
-  renderNav(approvals.length);
+  const [ov, gates, threats] = await Promise.all([
+    callBackend<OverviewData>("getOverview"),
+    callBackend<GateOverviewData>("evaluateProtectionGates"),
+    callBackend<ThreatSummaryData>("getThreatDetectionSummary"),
+  ]);
   body.innerHTML = `
+    ${gates.emergencyShutdown ? `<div class="notice notice-danger"><strong>EMERGENCY LOCKDOWN ACTIVE:</strong> ${esc(gates.emergencyReason ?? "All authorizations are held fail-closed.")}</div>` : ""}
     <div class="grid-4">
-      <div class="card"><span class="stat-label">Gateway Health</span><div class="stat-value">${ov.gatewayHealthy ? "Healthy" : "Attention"}</div><div class="stat-foot">Engine v${esc(ov.version)}</div></div>
-      <div class="card"><span class="stat-label">Connected IDEs</span><div class="stat-value">${ov.discoveredIdeCount}</div><div class="stat-foot">${ov.connectedAgentCount} with configs</div></div>
-      <div class="card"><span class="stat-label">MCP Servers</span><div class="stat-value">${ov.mcpServerCount}</div><div class="stat-foot">${ov.protectedServers} protected · ${ov.partiallyProtectedServers} partial · ${ov.unprotectedServers} unprotected</div></div>
-      <div class="card"><span class="stat-label">Security Events</span><div class="stat-value">${ov.securityEventCount}</div><div class="stat-foot">${ov.blockedRequestCount} blocked · ${ov.policyViolationCount} policy violations</div></div>
+      <div class="card"><span class="stat-label">Global Gate State</span><div class="stat-value" style="font-size:18px">${statusBadge(gates.globalState)}</div><div class="stat-foot">Engine v${esc(ov.version)} · ${esc(gates.operationalMode)}</div></div>
+      <div class="card"><span class="stat-label">Connected IDEs</span><div class="stat-value">${ov.discoveredIdeCount}</div><div class="stat-foot">${ov.connectedAgentCount} with configs · ${threats.configDriftCount} drifted</div></div>
+      <div class="card"><span class="stat-label">MCP Integrations</span><div class="stat-value">${ov.mcpServerCount}</div><div class="stat-foot">${gates.summaryCounts.PROTECTED} protected · ${gates.summaryCounts.PARTIALLY_PROTECTED} partial · ${gates.summaryCounts.UNPROTECTED} unprotected</div></div>
+      <div class="card"><span class="stat-label">Security Events</span><div class="stat-value">${ov.securityEventCount}</div><div class="stat-foot">${ov.blockedRequestCount} blocked · ${threats.pendingApprovals} pending approvals</div></div>
     </div>
-    ${approvals.length > 0 ? `<div class="notice notice-warn"><strong>${approvals.length} pending approval(s)</strong> waiting for your decision in <strong>Alerts</strong> (default deny on timeout).</div>` : ""}
     <div class="grid-2">
-      <div class="card"><div class="card-header"><h2 class="card-title">Audit Integrity</h2>${statusBadge(ov.auditHealthy ? "HEALTHY" : "FAIL")}</div>
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Audit & Gateway Readiness</h2>${statusBadge(ov.auditHealthy && ov.gatewayHealthy ? "HEALTHY" : "DEGRADED")}</div>
+        <p class="stat-foot">Gateway: ${ov.gatewayHealthy ? "Healthy" : "Unhealthy"} · Audit: ${ov.auditHealthy ? "Verified" : "Attention required"}</p>
         <p class="stat-foot">Last verification: ${esc(ov.lastVerificationAt ?? "Not yet verified")}</p>
-        <p class="stat-foot">All metrics above reflect live local state only. No telemetry or fabricated scores are used.</p>
+        <p class="stat-foot">No verified protection = no authorized execution. All metrics come from live local backend state.</p>
       </div>
-      <div class="card"><h2 class="card-title">What Is Protected vs Not Protected</h2>
-        <div class="toolbar">${statusBadge("PROTECTED")} ${ov.protectedServers} ${statusBadge("PARTIALLY_PROTECTED")} ${ov.partiallyProtectedServers} ${statusBadge("UNPROTECTED")} ${ov.unprotectedServers} ${statusBadge("UNKNOWN")} ${ov.unknownServers}</div>
-        <p class="stat-foot">Only verified stdio or loopback-gateway-routed MCP servers are marked PROTECTED. Direct external endpoints remain UNPROTECTED.</p>
+      <div class="card">
+        <h2 class="card-title">Fail-Closed State Breakdown</h2>
+        <div class="toolbar">
+          ${statusBadge("PROTECTED")} ${gates.summaryCounts.PROTECTED}
+          ${statusBadge("PARTIALLY_PROTECTED")} ${gates.summaryCounts.PARTIALLY_PROTECTED}
+          ${statusBadge("UNPROTECTED")} ${gates.summaryCounts.UNPROTECTED}
+          ${statusBadge("BLOCKED")} ${gates.summaryCounts.BLOCKED}
+          ${statusBadge("DEGRADED")} ${gates.summaryCounts.DEGRADED}
+          ${statusBadge("UNKNOWN")} ${gates.summaryCounts.UNKNOWN}
+        </div>
+        <p class="stat-foot">Direct external HTTP/SSE endpoints and unrouted stdio servers remain UNPROTECTED. Zero fabricated metrics.</p>
       </div>
     </div>
   `;
@@ -328,13 +508,13 @@ async function renderEnvironments(body: HTMLElement): Promise<void> {
         <div class="card">
           <div class="card-header"><h2 class="card-title">${esc(a.displayName)}</h2>${statusBadge(a.installed ? "OK" : "UNKNOWN")}</div>
           <div class="stat-foot">${esc(a.installEvidence)}</div>
-          <div class="toolbar"><span class="badge badge-unknown">${esc(a.configFormat)}</span>${statusBadge(`${a.protectedCount} protected`.includes("0 ") ? "UNKNOWN" : "PROTECTED")} ${statusBadge("UNPROTECTED")} ${a.unprotectedCount}</div>
+          <div class="toolbar"><span class="badge badge-unknown">${esc(a.configFormat)}</span>${statusBadge(a.protectedCount > 0 ? "PROTECTED" : "UNKNOWN")} ${a.protectedCount} ${statusBadge("UNPROTECTED")} ${a.unprotectedCount}</div>
           <div class="stat-foot">${a.knownLimitations.map((l) => `• ${esc(l)}`).join("<br>")}</div>
         </div>`).join("")}
     </div>
     <div class="card">
       <div class="card-header"><h2 class="card-title">Centralized IDE Sync Registry (v${reg.configVersion})</h2><button class="btn btn-sm btn-primary" id="reg-sync-all" type="button">Sync All</button></div>
-      ${reg.integrations.length === 0 ? `<div class="stat-foot">No centralized integrations assigned yet. Assign servers in <strong>MCP Servers</strong>.</div>` : `
+      ${reg.integrations.length === 0 ? `<div class="stat-foot">No centralized integrations assigned yet. Assign servers in <strong>MCP Server Registry</strong>.</div>` : `
         <div class="table-wrap"><table><thead><tr><th>Server</th><th>Agent</th><th>Config Path</th><th>Sync Status</th><th>Actions</th></tr></thead><tbody>
         ${reg.integrations.map((i) => `<tr><td>${esc(i.serverName)}</td><td>${esc(i.agentId)}</td><td><code>${esc(i.configPath)}</code></td><td>${statusBadge(i.syncStatus)}<div class="stat-foot">${esc(i.lastError ?? i.lastSyncedAt ?? "")}</div></td>
           <td><div class="row-actions">${i.externalChangeDetected ? `<button class="btn btn-sm btn-danger" data-resolve="${esc(i.integrationId)}" type="button">Resolve Conflict</button>` : `<button class="btn btn-sm" data-sync="${esc(i.integrationId)}" type="button">Sync</button>`}<button class="btn btn-sm btn-danger" data-unassign="${esc(i.integrationId)}" type="button">Remove</button></div></td></tr>`).join("")}
@@ -476,13 +656,13 @@ async function renderPolicies(body: HTMLElement): Promise<void> {
         <div class="field"><label for="pol-s">Server</label><select id="pol-s" class="select">${cachedServers.map((s) => `<option value="${esc(s.id)}" ${s.id === policyState.serverId ? "selected" : ""}>${esc(s.name)} (${esc(s.category)})</option>`).join("")}</select></div>
         <div class="field"><label for="pol-p">Preset</label><select id="pol-p" class="select">${PRESETS.map((p) => `<option value="${p}" ${p === policyState.preset ? "selected" : ""}>${p}</option>`).join("")}</select></div>
       </div>
-      <div class="notice"><strong>Interactive Approvals & Semantic Rules:</strong> Strict/Read-only database presets emit lexical SQL tokenizer rules (<code>semantic.sql</code>). Tools with <code>approval.required: true</code> hold calls in <strong>Alerts</strong> and fail closed if no broker is attached.</div>
+      <div class="notice"><strong>Policy Presets & Semantic Controls:</strong> Strict/Read-only database presets emit lexical SQL tokenizer rules (<code>semantic.sql</code>). Terminal/Git/HTTP categories emit dedicated guard checks. Tools with <code>approval.required: true</code> hold calls in <strong>Approvals</strong> and fail closed if no broker is attached.</div>
       <div class="field"><label for="pol-m">Manifest Path</label><input id="pol-m" class="input mono" value="${esc(policyState.manifestPath)}"></div>
       <div class="field"><label for="pol-y">Advanced Manifest YAML</label><textarea id="pol-y" class="textarea mono" style="min-height:200px">${esc(policyState.yaml)}</textarea></div>
       <div class="row-actions"><button class="btn" id="pol-val" type="button">Validate</button><button class="btn btn-primary" id="pol-save" type="button">Save Policy</button></div>
       <div id="pol-res"></div>
     </div>
-    <div class="card"><h2 class="card-title">Policy History</h2>${history.length === 0 ? `<div class="stat-foot">No snapshots yet.</div>` : history.map((h) => `<div class="toolbar"><code>${esc(h.snapshotId)}</code> <span>${esc(h.reason)}</span> <button class="btn btn-sm" data-rb="${esc(h.snapshotId)}" type="button">Rollback</button></div>`).join("")}</div>
+    <div class="card"><h2 class="card-title">Policy History & Rollback</h2>${history.length === 0 ? `<div class="stat-foot">No snapshots yet.</div>` : history.map((h) => `<div class="toolbar"><code>${esc(h.snapshotId)}</code> <span>${esc(h.reason)}</span> <button class="btn btn-sm" data-rb="${esc(h.snapshotId)}" type="button">Rollback</button></div>`).join("")}</div>
   `;
   document.getElementById("pol-gen")?.addEventListener("click", async () => {
     const srv = cachedServers.find((x) => x.id === (document.getElementById("pol-s") as HTMLSelectElement).value);
@@ -494,7 +674,7 @@ async function renderPolicies(body: HTMLElement): Promise<void> {
   document.getElementById("pol-val")?.addEventListener("click", async () => {
     const yaml = (document.getElementById("pol-y") as HTMLTextAreaElement).value;
     const res = await callBackend<GeneratedPolicy["validation"]>("validatePolicy", { yaml });
-    document.getElementById("pol-res")!.innerHTML = `<div class="notice ${res.valid ? "notice-ok" : "notice-danger"}">${statusBadge(res.valid ? "OK" : "FAIL")} ${res.schemaErrors.map(esc).join("; ")}</div>`;
+    document.getElementById("pol-res")!.innerHTML = `<div class="notice ${res.valid ? "notice-ok" : "notice-danger"}">${statusBadge(res.valid ? "OK" : "FAIL")} ${res.schemaErrors.map(esc).join("; ")} ${res.conflicts.map((c) => `${esc(c.rule)}: ${esc(c.message)}`).join("; ")}</div>`;
   });
   document.getElementById("pol-save")?.addEventListener("click", async () => {
     try { await callBackend("savePolicy", { manifestPath: (document.getElementById("pol-m") as HTMLInputElement).value.trim(), yaml: (document.getElementById("pol-y") as HTMLTextAreaElement).value, preset: policyState.preset }); toast("Saved with snapshot backup."); void renderView(); }
@@ -503,6 +683,61 @@ async function renderPolicies(body: HTMLElement): Promise<void> {
   body.querySelectorAll("[data-rb]").forEach((btn) => btn.addEventListener("click", async () => {
     await callBackend("rollbackPolicy", { manifestPath: policyState.manifestPath, snapshotId: btn.getAttribute("data-rb") });
     toast("Rolled back policy."); void renderView();
+  }));
+}
+
+async function renderGates(body: HTMLElement): Promise<void> {
+  const gates = await callBackend<GateOverviewData>("evaluateProtectionGates");
+  setHeader("gates", `<button class="btn" id="gt-reval" type="button">Evaluate Gates</button><button class="btn btn-primary" id="gt-verify-all" type="button">Verify All</button>`);
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">Global Gate Evaluation (12 Authoritative Criteria)</h2>${statusBadge(gates.globalState)}</div>
+      <div class="criteria-grid">
+        ${gates.criteriaChecks.map((c) => `<div class="criteria-item"><div class="criteria-head"><strong>${esc(c.label)}</strong>${statusBadge(c.status)}</div><div class="stat-foot">${esc(c.detail)}</div></div>`).join("")}
+      </div>
+    </div>
+    <div class="card">
+      <h2 class="card-title">Per-Integration Protection Gates (${gates.integrations.length})</h2>
+      ${gates.integrations.length === 0 ? `<div class="empty-state">No integrations discovered yet.</div>` : `
+      <div class="table-wrap"><table><thead><tr><th>Integration</th><th>Transport</th><th>Gate State</th><th>Routing / Policy / Verify</th><th>Risk & Remediation</th><th>Actions</th></tr></thead><tbody>
+      ${gates.integrations.map((g) => `<tr>
+        <td><strong>${esc(g.serverName)}</strong><div class="stat-foot">${esc(g.agentDisplayName)} · ${esc(g.category)}</div></td>
+        <td>${esc(g.transport)}</td>
+        <td>${statusBadge(g.state)}<div class="stat-foot">${esc(g.lastFailure ?? "")}</div></td>
+        <td><div class="row-actions">${statusBadge(g.gatewayRoutingStatus)} ${statusBadge(g.policyStatus)} ${statusBadge(g.verificationStatus)}</div></td>
+        <td><div>${esc(g.riskExplanation)}</div><div class="stat-foot">${g.remediations.map(esc).join(" · ")}</div></td>
+        <td><div class="row-actions">
+          <button class="btn btn-sm" data-gact="verify" data-sid="${esc(g.serverId)}" type="button">Verify</button>
+          <button class="btn btn-sm" data-gact="policy" data-sid="${esc(g.serverId)}" type="button">Policy</button>
+          ${g.revoked
+            ? `<button class="btn btn-sm btn-primary" data-gact="restore" data-sid="${esc(g.serverId)}" type="button">Restore Auth</button>`
+            : `<button class="btn btn-sm btn-danger" data-gact="revoke" data-sid="${esc(g.serverId)}" type="button">Revoke Auth</button>`}
+        </div></td>
+      </tr>`).join("")}
+      </tbody></table></div>`}
+    </div>
+  `;
+  document.getElementById("gt-reval")?.addEventListener("click", () => void renderView());
+  document.getElementById("gt-verify-all")?.addEventListener("click", async () => { await callBackend("verifyProtection", { live: false }); toast("Re-verified all integrations."); void renderView(); });
+  body.querySelectorAll("[data-gact]").forEach((btn) => btn.addEventListener("click", async () => {
+    const act = btn.getAttribute("data-gact");
+    const sid = btn.getAttribute("data-sid")!;
+    try {
+      if (act === "verify") {
+        const res = await callBackend<Array<{ status: string }>>("verifyProtection", { serverId: sid, live: true });
+        toast(`Verified: ${res[0]?.status ?? "UNKNOWN"}`);
+      } else if (act === "policy") {
+        policyState.serverId = sid;
+        currentView = "policies";
+      } else if (act === "revoke") {
+        await callBackend("revokeIntegrationAuthorization", { serverId: sid, confirm: true });
+        toast("Integration authorization revoked (BLOCKED).");
+      } else if (act === "restore") {
+        await callBackend("restoreIntegrationAuthorization", { serverId: sid, confirm: true });
+        toast("Authorization restored; run Verify to re-establish protection.");
+      }
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
   }));
 }
 
@@ -524,38 +759,11 @@ async function renderGateway(body: HTMLElement): Promise<void> {
   document.getElementById("gw-tog")?.addEventListener("click", async () => { await callBackend(gw.monitorActive ? "stopGatewayMonitor" : "startGatewayMonitor"); void renderView(); });
 }
 
-async function renderActivity(body: HTMLElement): Promise<void> {
-  setHeader("activity", `<button class="btn btn-primary" id="ev-exp" type="button">Export Evidence</button>`);
-  const [page, audit] = await Promise.all([callBackend<EventPage>("getSecurityEvents", eventFilter), callBackend<AuditData>("getAuditStatus")]);
-  body.innerHTML = `
-    <div class="grid-4">
-      <div class="card"><span class="stat-label">Audit Health</span><div class="stat-value">${statusBadge(audit.healthy ? "HEALTHY" : "FAIL")}</div></div>
-      <div class="card"><span class="stat-label">Chains Checked</span><div class="stat-value">${audit.checks.length}</div></div>
-      <div class="card"><span class="stat-label">Policy Snapshots</span><div class="stat-value">${audit.policyHistoryCount}</div></div>
-      <div class="card"><span class="stat-label">Backups</span><div class="stat-value">${audit.backupCount}</div></div>
-    </div>
-    ${page.events.length === 0 ? `<div class="empty-state">No security events recorded yet.</div>` : `
-      <div class="table-wrap"><table><thead><tr><th>When</th><th>What Happened</th><th>Decision</th><th>Why (Rule)</th><th>Next Step</th></tr></thead><tbody>
-      ${page.events.map((e) => `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""} — ${esc(e.reason)}</td><td>${statusBadge(e.decision)} ${statusBadge(e.severity)}</td><td><code>${esc(e.rule)}</code></td><td>${e.decision === "block" ? "Review policy rule if legitimate." : "No action needed."}</td></tr>`).join("")}
-      </tbody></table></div>`}
-  `;
-  document.getElementById("ev-exp")?.addEventListener("click", () => {
-    const modal = openModal("Export Evidence Bundle", `<div class="field"><label for="ex-p">Output Path</label><input id="ex-p" class="input mono" placeholder="/abs/path/evidence.json"></div>`, `<button class="btn" id="ex-c" type="button">Cancel</button><button class="btn btn-primary" id="ex-g" type="button">Export</button>`);
-    modal.querySelector("#ex-c")?.addEventListener("click", closeModal);
-    modal.querySelector("#ex-g")?.addEventListener("click", async () => {
-      await callBackend("exportEvidence", { outputPath: (modal.querySelector("#ex-p") as HTMLInputElement).value.trim(), format: "json", runSuite: false });
-      closeModal(); toast("Exported sanitized evidence bundle.");
-    });
-  });
-}
-
-async function renderAlerts(body: HTMLElement): Promise<void> {
-  setHeader("alerts", `<button class="btn" id="al-ref" type="button">Refresh</button>`);
+async function renderApprovals(body: HTMLElement): Promise<void> {
+  setHeader("approvals", `<button class="btn" id="al-ref" type="button">Refresh</button>`);
   const approvals = await callBackend<ApprovalData[]>("listApprovals", {});
-  const pendingCount = approvals.filter((a) => a.status === "pending").length;
-  renderNav(pendingCount);
   body.innerHTML = approvals.length === 0
-    ? `<div class="empty-state">No pending or recent approval requests. Tools configured with <code>approval.required: true</code> will pause here awaiting your explicit decision (default DENY on timeout).</div>`
+    ? `<div class="empty-state">No pending or recent approval requests. Tools configured with <code>approval.required: true</code> hold calls here awaiting your explicit decision (bound to request hash, default DENY on timeout).</div>`
     : approvals.map((a) => `
       <div class="card">
         <div class="card-header"><h2 class="card-title">${esc(a.serverName)}.${esc(a.toolName)}</h2>${statusBadge(a.status)}</div>
@@ -573,14 +781,121 @@ async function renderAlerts(body: HTMLElement): Promise<void> {
   }));
 }
 
+async function renderEvents(body: HTMLElement): Promise<void> {
+  setHeader("events", `<button class="btn" id="ev-ref" type="button">Refresh</button>`);
+  const query: Record<string, unknown> = { limit: eventFilter.limit, offset: eventFilter.offset };
+  if (eventFilter.search.trim()) query.search = eventFilter.search.trim();
+  if (eventFilter.severity) query.severity = eventFilter.severity;
+  if (eventFilter.server.trim()) query.server = eventFilter.server.trim();
+  const page = await callBackend<EventPage>("getSecurityEvents", query);
+  body.innerHTML = `
+    <div class="toolbar">
+      <input id="ev-q" class="input" aria-label="Search security events" style="max-width:260px" placeholder="Search events..." value="${esc(eventFilter.search)}">
+      <select id="ev-sev" class="select" aria-label="Filter by severity" style="max-width:170px">
+        <option value="">All severities</option>
+        ${["info", "low", "medium", "high", "critical"].map((s) => `<option value="${s}" ${eventFilter.severity === s ? "selected" : ""}>${s}</option>`).join("")}
+      </select>
+    </div>
+    ${page.events.length === 0 ? `<div class="empty-state">No security events recorded yet.</div>` : `
+      <div class="table-wrap"><table><thead><tr><th>When</th><th>What Happened</th><th>Decision</th><th>Why (Rule)</th><th>Next Step</th></tr></thead><tbody>
+      ${page.events.map((e) => `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""} — ${esc(e.reason)}</td><td>${statusBadge(e.decision)} ${statusBadge(e.severity)}</td><td><code>${esc(e.rule)}</code></td><td>${e.decision === "block" ? "Review policy rule if legitimate." : "No action needed."}</td></tr>`).join("")}
+      </tbody></table></div>`}`;
+  document.getElementById("ev-ref")?.addEventListener("click", () => void renderView());
+  document.getElementById("ev-q")?.addEventListener("input", (e) => { eventFilter.search = (e.target as HTMLInputElement).value; void renderView(); });
+  document.getElementById("ev-sev")?.addEventListener("change", (e) => { eventFilter.severity = (e.target as HTMLSelectElement).value; void renderView(); });
+}
+
+async function renderAudit(body: HTMLElement): Promise<void> {
+  setHeader("audit", `<button class="btn btn-primary" id="ev-exp" type="button">Export Evidence</button>`);
+  const audit = await callBackend<AuditData>("getAuditStatus");
+  body.innerHTML = `
+    <div class="grid-4">
+      <div class="card"><span class="stat-label">Audit Health</span><div class="stat-value">${statusBadge(audit.healthy ? "HEALTHY" : "FAIL")}</div></div>
+      <div class="card"><span class="stat-label">Chains Checked</span><div class="stat-value">${audit.checks.length}</div></div>
+      <div class="card"><span class="stat-label">Policy Snapshots</span><div class="stat-value">${audit.policyHistoryCount}</div></div>
+      <div class="card"><span class="stat-label">Backups</span><div class="stat-value">${audit.backupCount}</div></div>
+    </div>
+    <div class="card"><h2 class="card-title">Verified Audit Chains</h2>
+      ${audit.checks.length === 0 ? `<div class="stat-foot">No audit log files discovered yet.</div>` : `
+      <div class="table-wrap"><table><thead><tr><th>Source</th><th>Path</th><th>Records</th><th>Status</th></tr></thead><tbody>
+      ${audit.checks.map((c) => `<tr><td>${esc(c.source)}</td><td><code>${esc(c.path)}</code></td><td>${c.records ?? "—"}</td><td>${statusBadge(c.ok ? "PASS" : "FAIL")} ${esc(c.problem ?? "")}</td></tr>`).join("")}
+      </tbody></table></div>`}
+    </div>
+  `;
+  document.getElementById("ev-exp")?.addEventListener("click", () => {
+    const modal = openModal("Export Evidence Bundle", `<div class="field"><label for="ex-p">Output Path</label><input id="ex-p" class="input mono" placeholder="/abs/path/evidence.json"></div>`, `<button class="btn" id="ex-c" type="button">Cancel</button><button class="btn btn-primary" id="ex-g" type="button">Export</button>`);
+    modal.querySelector("#ex-c")?.addEventListener("click", closeModal);
+    modal.querySelector("#ex-g")?.addEventListener("click", async () => {
+      await callBackend("exportEvidence", { outputPath: (modal.querySelector("#ex-p") as HTMLInputElement).value.trim(), format: "json", runSuite: false });
+      closeModal(); toast("Exported sanitized evidence bundle.");
+    });
+  });
+}
+
+async function renderThreats(body: HTMLElement): Promise<void> {
+  setHeader("threats", `<button class="btn" id="th-ref" type="button">Refresh</button>`);
+  const th = await callBackend<ThreatSummaryData>("getThreatDetectionSummary");
+  body.innerHTML = `
+    <div class="grid-4">
+      <div class="card"><span class="stat-label">Blocked Calls</span><div class="stat-value">${th.blockedCalls}</div><div class="stat-foot">${th.policyViolations} policy violations</div></div>
+      <div class="card"><span class="stat-label">P7 Detections</span><div class="stat-value">${th.p7Detections}</div><div class="stat-foot">Runtime threat chains</div></div>
+      <div class="card"><span class="stat-label">Config Drift</span><div class="stat-value">${th.configDriftCount}</div><div class="stat-foot">${th.bypassRiskCount} bypass risk(s)</div></div>
+      <div class="card"><span class="stat-label">Revoked / Pending</span><div class="stat-value">${th.revokedCount} / ${th.pendingApprovals}</div><div class="stat-foot">Blocked / awaiting decision</div></div>
+    </div>
+    <div class="card"><h2 class="card-title">Recent High-Signal Threats & Denials</h2>
+      ${th.recentThreats.length === 0 ? `<div class="empty-state">No high-signal threat events or blocked calls recorded.</div>` : `
+      <div class="table-wrap"><table><thead><tr><th>When</th><th>Source</th><th>Server / Tool</th><th>Rule</th><th>Decision</th></tr></thead><tbody>
+      ${th.recentThreats.map((e) => `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.source)}</td><td>${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""}</td><td><code>${esc(e.rule)}</code></td><td>${statusBadge(e.decision)} ${statusBadge(e.severity)}</td></tr>`).join("")}
+      </tbody></table></div>`}
+      <div class="stat-foot">${th.notes.map((n) => `• ${esc(n)}`).join("<br>")}</div>
+    </div>
+  `;
+  document.getElementById("th-ref")?.addEventListener("click", () => void renderView());
+}
+
+async function renderDiagnostics(body: HTMLElement): Promise<void> {
+  setHeader("diagnostics", `<button class="btn" id="dg-reinit" type="button">Reinitialize Backend</button><button class="btn btn-primary" id="dg-ref" type="button">Run Checks</button>`);
+  const [diag, ipc] = await Promise.all([callBackend<DiagnosticsData>("runDiagnostics"), getLifecycleStatus()]);
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">Overall Diagnostics Status (15 Subsystems)</h2>${statusBadge(diag.overallStatus)}</div>
+      <p class="stat-foot">IPC Dispatcher: ${statusBadge(ipc.state)} · Requests: ${ipc.requestCount ?? 0} · Errors: ${ipc.errorCount ?? 0} · Restarts: ${ipc.restartCount ?? 0} · In-flight: ${ipc.inFlightCount ?? 0}</p>
+      <div class="table-wrap"><table><thead><tr><th>Subsystem</th><th>Status</th><th>Details</th><th>Recovery</th></tr></thead><tbody>
+      ${diag.subsystems.map((s) => `<tr><td><strong>${esc(s.name)}</strong></td><td>${statusBadge(s.status)}</td><td>${esc(s.detail)}${s.error ? `<div class="stat-foot">${esc(s.error)}</div>` : ""}</td>
+        <td>${s.recoveryAction ? `<button class="btn btn-sm" data-rec="${esc(s.recoveryAction)}" type="button">${esc(s.recoveryAction === "clear-lockdown" ? "Clear Lockdown" : s.recoveryAction)}</button>` : "—"}</td></tr>`).join("")}
+      </tbody></table></div>
+    </div>
+  `;
+  document.getElementById("dg-ref")?.addEventListener("click", () => void renderView());
+  document.getElementById("dg-reinit")?.addEventListener("click", async () => {
+    const next = await reinitializeBackend();
+    toast(`Backend reinitialized (${next.state}).`);
+    void renderView();
+  });
+  body.querySelectorAll("[data-rec]").forEach((btn) => btn.addEventListener("click", async () => {
+    const action = btn.getAttribute("data-rec")!;
+    try {
+      if (action === "clear-lockdown") {
+        await callBackend("clearEmergencyShutdown", { confirm: true });
+        toast("Emergency lockdown cleared; run Verify All.");
+      } else {
+        const res = await callBackend<{ detail: string }>("runRecoveryAction", { action });
+        toast(res.detail);
+      }
+      void renderView();
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), "err"); }
+  }));
+}
+
 async function renderSettings(body: HTMLElement): Promise<void> {
   setHeader("settings", "");
   const [settings, siem] = await Promise.all([callBackend<SettingsData>("getSettings"), callBackend<SiemData>("getSiemStatus")]);
   body.innerHTML = `
     <div class="grid-2">
       <div class="card">
-        <h2 class="card-title">Appearance & Privacy</h2>
+        <h2 class="card-title">Appearance, Mode & Privacy</h2>
         <div class="field"><label for="set-theme">Theme</label><select id="set-theme" class="select"><option value="dark" ${settings.theme === "dark" ? "selected" : ""}>Dark</option><option value="light" ${settings.theme === "light" ? "selected" : ""}>Light</option><option value="system" ${settings.theme === "system" ? "selected" : ""}>System</option></select></div>
+        <div class="field"><label><input id="set-adv" type="checkbox" ${settings.advancedMode ? "checked" : ""}> Enable Advanced Mode (exposes raw manifest & IPC diagnostics details)</label></div>
         <div class="notice notice-ok"><strong>Privacy Disclosure:</strong> Pincullis sends zero undisclosed telemetry. All discovery, policy evaluation, vault secrets, and audit logs remain local unless you explicitly enable SIEM export below.</div>
         <button class="btn btn-primary" id="set-save" type="button">Save Preferences</button>
       </div>
@@ -595,7 +910,8 @@ async function renderSettings(body: HTMLElement): Promise<void> {
   `;
   document.getElementById("set-save")?.addEventListener("click", async () => {
     const theme = (document.getElementById("set-theme") as HTMLSelectElement).value as SettingsData["theme"];
-    await callBackend("updateSettings", { theme });
+    const advancedMode = (document.getElementById("set-adv") as HTMLInputElement).checked;
+    await callBackend("updateSettings", { theme, advancedMode });
     applyTheme(theme); toast("Preferences saved.");
   });
   document.getElementById("siem-save")?.addEventListener("click", async () => {
@@ -633,13 +949,34 @@ async function renderView(): Promise<void> {
     else if (currentView === "environments") await renderEnvironments(body);
     else if (currentView === "servers") await renderServers(body);
     else if (currentView === "policies") await renderPolicies(body);
+    else if (currentView === "gates") await renderGates(body);
     else if (currentView === "gateway") await renderGateway(body);
-    else if (currentView === "activity") await renderActivity(body);
-    else if (currentView === "alerts") await renderAlerts(body);
+    else if (currentView === "approvals") await renderApprovals(body);
+    else if (currentView === "events") await renderEvents(body);
+    else if (currentView === "audit") await renderAudit(body);
+    else if (currentView === "threats") await renderThreats(body);
+    else if (currentView === "diagnostics") await renderDiagnostics(body);
     else if (currentView === "settings") await renderSettings(body);
+    await refreshAppBar();
   } catch (e) {
-    body.innerHTML = `<div class="notice notice-danger">${esc(e instanceof Error ? e.message : String(e))}</div>`;
+    const msg = e instanceof Error ? e.message : String(e);
+    body.innerHTML = `<div class="notice notice-danger">${esc(msg)}</div>`;
+    if (/BACKEND_NOT_READY|BACKEND_INIT_FAILED|DISPATCHER_UNAVAILABLE|BACKEND_SHUTTING_DOWN/.test(msg)) {
+      showLifecycleOverlay(await getLifecycleStatus());
+    }
   }
+}
+
+let initializedAfterReady = false;
+async function initAfterReady(): Promise<void> {
+  if (!initializedAfterReady) {
+    initializedAfterReady = true;
+    try {
+      const s = await callBackend<SettingsData>("getSettings");
+      applyTheme(s.theme);
+    } catch { applyTheme("dark"); }
+  }
+  await renderView();
 }
 
 async function init(): Promise<void> {
@@ -651,12 +988,28 @@ async function init(): Promise<void> {
     const collapsed = nav.classList.toggle("collapsed");
     (e.currentTarget as HTMLButtonElement).setAttribute("aria-expanded", String(!collapsed));
   });
-  try {
-    const s = await callBackend<SettingsData>("getSettings");
-    applyTheme(s.theme);
-  } catch { applyTheme("dark"); }
-  window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", async () => {
-    try { const s = await callBackend<SettingsData>("getSettings"); if (s.theme === "system") applyTheme("system"); } catch { /* ignore */ }
+  document.getElementById("appbar-approvals-btn")?.addEventListener("click", () => {
+    currentView = "approvals"; void renderView();
+  });
+  document.getElementById("appbar-settings-btn")?.addEventListener("click", () => {
+    currentView = "settings"; void renderView();
+  });
+  document.getElementById("appbar-lockdown-btn")?.addEventListener("click", () => {
+    if (lastKnownLockdown) {
+      const m = openModal("Clear Emergency Lockdown", `<p>Clearing lockdown resets cached verifications. You must re-verify every integration before it can return to PROTECTED.</p>`, `<button class="btn" id="ld-c" type="button">Cancel</button><button class="btn btn-primary" id="ld-ok" type="button">Clear Lockdown</button>`);
+      m.querySelector("#ld-c")?.addEventListener("click", closeModal);
+      m.querySelector("#ld-ok")?.addEventListener("click", async () => {
+        await callBackend("clearEmergencyShutdown", { confirm: true });
+        closeModal(); toast("Emergency lockdown cleared."); void renderView();
+      });
+    } else {
+      const m = openModal("Emergency Shutdown (Fail-Closed Lockdown)", `<p>This immediately denies all pending approvals, stops the gateway monitor, and sets all integrations to BLOCKED until explicitly cleared.</p>`, `<button class="btn" id="ld-c" type="button">Cancel</button><button class="btn btn-danger" id="ld-ok" type="button">Activate Lockdown</button>`);
+      m.querySelector("#ld-c")?.addEventListener("click", closeModal);
+      m.querySelector("#ld-ok")?.addEventListener("click", async () => {
+        await callBackend("emergencyShutdown", { reason: "Manual emergency shutdown triggered from Control Center", confirm: true });
+        closeModal(); toast("Emergency lockdown ACTIVE."); void renderView();
+      });
+    }
   });
   document.getElementById("wizard-launch-btn")?.addEventListener("click", () => void openWizard());
   document.getElementById("theme-toggle-btn")?.addEventListener("click", async () => {
@@ -664,7 +1017,18 @@ async function init(): Promise<void> {
     applyTheme(next);
     try { await callBackend("updateSettings", { theme: next }); } catch { /* ignore */ }
   });
-  await renderView();
+  window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", async () => {
+    try { const s = await callBackend<SettingsData>("getSettings"); if (s.theme === "system") applyTheme("system"); } catch { /* ignore */ }
+  });
+
+  renderNav();
+  const st = await getLifecycleStatus();
+  if (!st.ready) {
+    showLifecycleOverlay(st);
+    return;
+  }
+  hideLifecycleOverlay();
+  await initAfterReady();
 }
 
 void init();

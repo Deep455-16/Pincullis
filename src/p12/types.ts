@@ -446,6 +446,7 @@ export interface DesktopSettings {
   extraScanPaths: string[];
   defaultPolicyPreset: PolicyPresetId;
   auditKeyEnvName?: string;
+  advancedMode?: boolean;
 }
 
 export interface CustomAgentDefinition {
@@ -482,6 +483,9 @@ export interface DesktopState {
   manualServers: StoredMcpServerEntry[];
   lastVerificationByServer: Record<string, VerificationResult>;
   lastDiscoveryAt?: string;
+  emergencyShutdown?: boolean;
+  emergencyReason?: string;
+  revokedServerIds?: string[];
 }
 
 /* ---------- Strict RPC Input Schemas ---------- */
@@ -668,6 +672,7 @@ export const updateSettingsInputSchema = z.strictObject({
   extraScanPaths: z.array(nonEmptySafeString(4096)).max(64).optional(),
   defaultPolicyPreset: policyPresetIdSchema.optional(),
   auditKeyEnvName: safeEnvKeySchema.optional(),
+  advancedMode: z.boolean().optional(),
 });
 
 export const ALLOWED_DESKTOP_METHODS = [
@@ -716,6 +721,14 @@ export const ALLOWED_DESKTOP_METHODS = [
   "getSiemStatus",
   "configureSiem",
   "flushSiem",
+  "evaluateProtectionGates",
+  "emergencyShutdown",
+  "clearEmergencyShutdown",
+  "revokeIntegrationAuthorization",
+  "restoreIntegrationAuthorization",
+  "runDiagnostics",
+  "runRecoveryAction",
+  "getThreatDetectionSummary",
 ] as const;
 
 export type DesktopRpcMethod = (typeof ALLOWED_DESKTOP_METHODS)[number];

@@ -221,6 +221,41 @@ tr:last-child td { border-bottom: none; }
 .step-pill.current { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
 .step-pill.done { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
 
+.appbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 8px 26px; border-bottom: 1px solid var(--border); background: var(--bg);
+  font-size: 12px;
+}
+.appbar-left, .appbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.appbar-meta { color: var(--text-muted); font-size: 12px; }
+
+.lifecycle-overlay {
+  position: fixed; inset: 0; z-index: 90;
+  background: rgba(8, 12, 20, 0.94);
+  display: grid; place-items: center; padding: 24px;
+}
+.lifecycle-overlay.hidden { display: none; }
+.lifecycle-card {
+  width: min(560px, 100%);
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 26px 28px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 14px;
+}
+
+.sidebar.collapsed { width: auto; }
+.nav-item .nav-label { display: inline-flex; align-items: center; gap: 8px; }
+.nav-icon { font-family: var(--font-mono); font-size: 11px; opacity: 0.85; width: 16px; text-align: center; }
+
+.badge-info { color: var(--accent-strong); background: var(--bg-hover); border-color: var(--accent); }
+
+.criteria-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.criteria-item {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--bg-elev);
+}
+.criteria-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

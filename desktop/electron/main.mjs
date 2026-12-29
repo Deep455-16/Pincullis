@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DesktopIpcDispatcher } from "./ipc-dispatcher.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -41,6 +42,9 @@ async function loadEngine() {
     throw new Error(`Bundled Pincullis CLI entry not found: ${cliPath}`);
   }
   const mod = await import(pathToFileURL(p12Path).href);
+  if (typeof mod.PincullisDesktopBackend !== "function" || !Array.isArray(mod.ALLOWED_DESKTOP_METHODS)) {
+    throw new Error("Bundled Pincullis engine module is missing PincullisDesktopBackend or ALLOWED_DESKTOP_METHODS");
+  }
   return {
     engineRoot,
     p12Path,
@@ -52,13 +56,97 @@ async function loadEngine() {
 
 let mainWindow = null;
 let tray = null;
-let backend = null;
-let allowedMethods = new Set();
+let isQuitting = false;
+let shutdownCompleted = false;
+let ipcRegistered = false;
+let cachedEngine = null;
+
+const dispatcher = new DesktopIpcDispatcher();
+
+function getStateDirOption() {
+  if (customStateDir) {
+    const resolved = resolve(customStateDir);
+    return { stateDir: resolved, home: isSmokeTest ? resolved : undefined };
+  }
+  return {};
+}
+
+async function initBackend() {
+  const engine = cachedEngine ?? (await loadEngine());
+  cachedEngine = engine;
+  const opts = getStateDirOption();
+  return dispatcher.initialize(async () => {
+    const instance = new engine.PincullisDesktopBackend({
+      cliPath: engine.cliPath,
+      ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+      ...(opts.home ? { home: opts.home } : {}),
+    });
+    return {
+      backend: instance,
+      allowedMethods: engine.ALLOWED_DESKTOP_METHODS,
+    };
+  });
+}
+
+async function reinitBackend() {
+  const engine = cachedEngine ?? (await loadEngine());
+  cachedEngine = engine;
+  const opts = getStateDirOption();
+  return dispatcher.restart(async () => {
+    const instance = new engine.PincullisDesktopBackend({
+      cliPath: engine.cliPath,
+      ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+      ...(opts.home ? { home: opts.home } : {}),
+    });
+    return {
+      backend: instance,
+      allowedMethods: engine.ALLOWED_DESKTOP_METHODS,
+    };
+  });
+}
+
+function registerIpcHandlers() {
+  if (ipcRegistered) return;
+  ipcRegistered = true;
+
+  ipcMain.handle("pincullis:status", async () => {
+    return dispatcher.getStatus();
+  });
+
+  ipcMain.handle("pincullis:reinitialize", async () => {
+    if (isQuitting) {
+      throw new Error("BACKEND_SHUTTING_DOWN: Pincullis Desktop is shutting down");
+    }
+    return reinitBackend();
+  });
+
+  ipcMain.handle("pincullis:invoke", async (_event, method, params) => {
+    return dispatcher.dispatch(method, params);
+  });
+}
+
+function destroyAllWindows() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.removeAllListeners("close");
+      win.destroy();
+    }
+  }
+  mainWindow = null;
+}
 
 function createWindow({ hidden = false } = {}) {
-  mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!hidden) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return Promise.resolve();
+  }
+
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 840,
     minWidth: 920,
     minHeight: 620,
     show: !hidden,
@@ -72,26 +160,48 @@ function createWindow({ hidden = false } = {}) {
       webSecurity: true,
     },
   });
+  mainWindow = win;
 
   // Block unexpected navigations and popup windows to non-local origins.
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.webContents.on("will-navigate", (event, url) => {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
     if (!url.startsWith("file://")) {
       event.preventDefault();
     }
   });
 
-  const indexPath = resolve(__dirname, "..", "ui", "index.html");
-  const loadPromise = mainWindow.loadFile(indexPath);
-
-  mainWindow.on("close", (event) => {
-    if (!hidden && backend && backend.getSettings().minimizeToTray && !app.isQuiting) {
-      event.preventDefault();
-      mainWindow.hide();
+  win.on("close", (event) => {
+    if (!hidden && !isQuitting && dispatcher.getStatus().ready) {
+      // Check minimizeToTray via guarded synchronous-safe snapshot only when ready.
+      try {
+        const shouldHide = Boolean(dispatcher.backend?.getSettings?.()?.minimizeToTray);
+        if (shouldHide) {
+          event.preventDefault();
+          win.hide();
+        }
+      } catch {
+        // Fall through to normal window close on settings read error.
+      }
     }
   });
 
-  return loadPromise;
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+  });
+
+  const indexPath = resolve(__dirname, "..", "ui", "index.html");
+  return win.loadFile(indexPath);
+}
+
+function showOrCreateMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    void createWindow();
+    return;
+  }
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 function buildTray() {
@@ -100,48 +210,86 @@ function buildTray() {
     const icon = nativeImage.createFromPath(iconPath);
     tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
     const updateMenu = () => {
-      if (!backend) return;
-      const gw = backend.getGatewayStatus();
+      if (isQuitting) return;
+      const st = dispatcher.getStatus();
+      let gwLabel = st.ready ? "Initializing" : `Backend: ${st.state}`;
+      let monitorActive = false;
+      if (st.ready) {
+        try {
+          const gw = dispatcher.backend.getGatewayStatus();
+          gwLabel = `Pincullis Gateway: ${gw.healthy ? "Healthy" : "Attention"}`;
+          monitorActive = Boolean(gw.monitorActive);
+        } catch {
+          gwLabel = "Pincullis Gateway: Status unavailable";
+        }
+      }
       const menu = Menu.buildFromTemplate([
-        { label: `Pincullis Gateway: ${gw.healthy ? "Healthy" : "Attention"}`, enabled: false },
+        { label: gwLabel, enabled: false },
         { type: "separator" },
         {
-          label: "Open Dashboard",
-          click: () => {
-            if (!mainWindow) void createWindow();
-            mainWindow.show();
-            mainWindow.focus();
-          },
+          label: "Open Control Center",
+          click: () => showOrCreateMainWindow(),
         },
         {
           label: "Verify Protection",
+          enabled: st.ready,
           click: () => {
-            void backend.verifyProtection({ live: false }).then(() => updateMenu());
+            void dispatcher.dispatch("verifyProtection", { live: false }).then(
+              () => updateMenu(),
+              () => updateMenu(),
+            );
           },
         },
         {
-          label: gw.monitorActive ? "Stop Health Monitor" : "Start Health Monitor",
+          label: monitorActive ? "Stop Health Monitor" : "Start Health Monitor",
+          enabled: st.ready,
           click: () => {
-            if (gw.monitorActive) backend.stopGatewayMonitor();
-            else backend.startGatewayMonitor();
-            updateMenu();
+            const m = monitorActive ? "stopGatewayMonitor" : "startGatewayMonitor";
+            void dispatcher.dispatch(m, undefined).then(
+              () => updateMenu(),
+              () => updateMenu(),
+            );
           },
         },
         { type: "separator" },
         {
           label: "Quit Pincullis",
           click: () => {
-            app.isQuiting = true;
-            app.quit();
+            void performGracefulQuit();
           },
         },
       ]);
-      tray.setToolTip("Pincullis MCP Security Desktop");
+      tray.setToolTip("Pincullis MCP Security Control Center");
       tray.setContextMenu(menu);
     };
     updateMenu();
+    tray.on("click", () => showOrCreateMainWindow());
   } catch {
     // Headless or unsupported tray environment: continue safely without tray.
+  }
+}
+
+async function performGracefulQuit() {
+  if (shutdownCompleted) return;
+  isQuitting = true;
+  destroyAllWindows();
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // Ignore tray teardown errors.
+    }
+    tray = null;
+  }
+  try {
+    await dispatcher.shutdown();
+  } catch (err) {
+    console.error("Error during Pincullis Desktop shutdown:", err);
+  } finally {
+    shutdownCompleted = true;
+    // Exit deterministically on the next tick so macOS AppKit cannot cancel quit
+    // and leave a zombie window attached to a null backend.
+    setImmediate(() => app.exit(0));
   }
 }
 
@@ -201,9 +349,10 @@ function writeSmokeReport(report) {
   }
 }
 
-async function runSmokeTest(engine) {
+async function runSmokeTest() {
   const stateDir = customStateDir ? resolve(customStateDir) : undefined;
   const startedAt = new Date().toISOString();
+  const rendererConsoleErrors = [];
   const report = {
     ok: false,
     startedAt,
@@ -212,10 +361,11 @@ async function runSmokeTest(engine) {
     isPackaged: app.isPackaged,
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
-    engineRoot: engine.engineRoot,
-    cliPath: engine.cliPath,
+    engineRoot: null,
+    cliPath: null,
     stateDir: stateDir ?? null,
     appInfo: null,
+    dispatcherState: null,
     systemCheckOk: false,
     gatewayHealthy: false,
     gatewayMonitorStartedAndStopped: false,
@@ -227,32 +377,29 @@ async function runSmokeTest(engine) {
     uiLoaded: false,
     preloadBridgeReady: false,
     uiRootRendered: false,
+    navSectionCount: 0,
+    rendererIpcAudit: {},
+    rendererConsoleErrors,
     errors: [],
   };
 
   try {
-    backend = new engine.PincullisDesktopBackend({
-      cliPath: engine.cliPath,
-      ...(stateDir ? { stateDir, home: stateDir } : {}),
-    });
+    registerIpcHandlers();
+    await initBackend();
+    report.engineRoot = cachedEngine?.engineRoot ?? null;
+    report.cliPath = cachedEngine?.cliPath ?? null;
+    report.dispatcherState = dispatcher.getStatus().state;
 
-    ipcMain.handle("pincullis:invoke", async (_event, method, params) => {
-      if (typeof method !== "string" || !allowedMethods.has(method)) {
-        throw new Error(`Disallowed IPC method: ${String(method)}`);
-      }
-      return backend.dispatch(method, params);
-    });
-
-    const appInfo = backend.getApplicationInfo();
-    const sysCheck = backend.getSystemCheck();
-    const engineStatus = backend.getEngineStatus();
-    const gwBefore = backend.getGatewayStatus();
-    const gwStarted = backend.startGatewayMonitor();
-    const gwStopped = backend.stopGatewayMonitor();
-    const discovery = await backend.discoverAgents(stateDir ? { home: stateDir } : {});
-    const overview = await backend.getOverview();
-    const registry = backend.getRegistry();
-    const audit = backend.getAuditStatus();
+    const appInfo = await dispatcher.dispatch("getApplicationInfo", undefined);
+    const sysCheck = await dispatcher.dispatch("getSystemCheck", undefined);
+    const engineStatus = await dispatcher.dispatch("getEngineStatus", undefined);
+    const gwBefore = await dispatcher.dispatch("getGatewayStatus", undefined);
+    const gwStarted = await dispatcher.dispatch("startGatewayMonitor", undefined);
+    const gwStopped = await dispatcher.dispatch("stopGatewayMonitor", undefined);
+    const discovery = await dispatcher.dispatch("discoverAgents", stateDir ? { home: stateDir } : {});
+    const overview = await dispatcher.dispatch("getOverview", undefined);
+    const registry = await dispatcher.dispatch("getRegistry", undefined);
+    const audit = await dispatcher.dispatch("getAuditStatus", undefined);
 
     report.appInfo = {
       name: appInfo.name,
@@ -269,27 +416,87 @@ async function runSmokeTest(engine) {
     report.registryLoaded = Boolean(registry && registry.schemaVersion === 1);
     report.auditHealthy = Boolean(audit.healthy);
 
-    // Zero-terminal proof: run packaged CLI via Electron binary with ELECTRON_RUN_AS_NODE=1 and minimal PATH.
-    const cliRes = await runEmbeddedCliSelfTest(engine.cliPath);
+    const cliRes = await runEmbeddedCliSelfTest(cachedEngine.cliPath);
     report.cliSelfTest = cliRes;
     report.cliSelfTestOk = Boolean(cliRes.ok);
 
-    // Verify Electron renderer UI + sandboxed preload bridge load without errors.
+    // Load hidden real BrowserWindow and audit IPC + all 12 nav sections via contextBridge.
     await createWindow({ hidden: true });
     report.uiLoaded = true;
+    mainWindow.webContents.on("console-message", (_event, level, message) => {
+      if (level >= 3) rendererConsoleErrors.push(message);
+    });
+
     const probe = await mainWindow.webContents.executeJavaScript(
-      `({
-        hasBridge: typeof window.pincullisApi === "object" && typeof window.pincullisApi.invoke === "function",
-        hasRoot: Boolean(document.getElementById("main") || document.querySelector("main") || document.body.children.length > 0),
-        title: document.title
-      })`,
+      `(async () => {
+        const api = window.pincullisApi;
+        const hasBridge = typeof api === "object" && typeof api.invoke === "function" && typeof api.getStatus === "function" && typeof api.reinitialize === "function";
+        const results = {};
+        if (hasBridge) {
+          const calls = [
+            ["status", () => api.getStatus()],
+            ["getApplicationInfo", () => api.invoke("getApplicationInfo")],
+            ["getSystemCheck", () => api.invoke("getSystemCheck")],
+            ["getOverview", () => api.invoke("getOverview")],
+            ["listAgents", () => api.invoke("listAgents")],
+            ["listMcpServers", () => api.invoke("listMcpServers")],
+            ["getRegistry", () => api.invoke("getRegistry")],
+            ["getGatewayStatus", () => api.invoke("getGatewayStatus")],
+            ["getSecurityEvents", () => api.invoke("getSecurityEvents", { limit: 10, offset: 0 })],
+            ["getAuditStatus", () => api.invoke("getAuditStatus")],
+            ["listApprovals", () => api.invoke("listApprovals", {})],
+            ["getSettings", () => api.invoke("getSettings")],
+            ["evaluateProtectionGates", () => api.invoke("evaluateProtectionGates")],
+            ["runDiagnostics", () => api.invoke("runDiagnostics")],
+            ["getThreatDetectionSummary", () => api.invoke("getThreatDetectionSummary")],
+          ];
+          for (const [name, fn] of calls) {
+            try {
+              const res = await fn();
+              results[name] = { ok: true, hasValue: res !== undefined };
+            } catch (e) {
+              results[name] = { ok: false, error: e && e.message ? e.message : String(e) };
+            }
+          }
+          // Click through every navigation section to verify zero null dispatch errors.
+          const navBtns = [...document.querySelectorAll("#nav [data-view]")];
+          for (const btn of navBtns) {
+            btn.click();
+            await new Promise((r) => setTimeout(r, 60));
+          }
+        }
+        return {
+          hasBridge,
+          hasRoot: Boolean(document.getElementById("main-content") || document.querySelector("main")),
+          title: document.title,
+          navCount: document.querySelectorAll("#nav [data-view]").length,
+          results,
+          bodyText: document.body.innerText.slice(0, 4000),
+        };
+      })()`,
       true,
     );
+
     report.preloadBridgeReady = Boolean(probe?.hasBridge);
     report.uiRootRendered = Boolean(probe?.hasRoot);
     report.uiTitle = probe?.title ?? "";
+    report.navSectionCount = Number(probe?.navCount ?? 0);
+    report.rendererIpcAudit = probe?.results ?? {};
+
+    const ipcFailed = Object.entries(report.rendererIpcAudit).filter(([, v]) => !v?.ok);
+    const hasNullDispatch =
+      /Cannot read properties of null.*dispatch/i.test(String(probe?.bodyText ?? "")) ||
+      rendererConsoleErrors.some((m) => /Cannot read properties of null.*dispatch/i.test(m));
+
+    if (ipcFailed.length > 0) {
+      report.errors.push(`Renderer IPC audit failures: ${ipcFailed.map(([k, v]) => `${k}=${v?.error}`).join("; ")}`);
+    }
+    if (hasNullDispatch) {
+      report.errors.push("Detected null dispatch error in renderer output or console");
+    }
 
     report.ok =
+      report.dispatcherState === "READY" &&
       report.systemCheckOk &&
       report.gatewayHealthy &&
       report.gatewayMonitorStartedAndStopped &&
@@ -298,23 +505,20 @@ async function runSmokeTest(engine) {
       report.uiLoaded &&
       report.preloadBridgeReady &&
       report.uiRootRendered &&
+      report.navSectionCount === 12 &&
+      ipcFailed.length === 0 &&
+      !hasNullDispatch &&
+      rendererConsoleErrors.length === 0 &&
       report.errors.length === 0;
   } catch (err) {
     report.errors.push(err instanceof Error ? (err.stack ?? err.message) : String(err));
   } finally {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.destroy();
-      mainWindow = null;
-    }
-    if (backend) {
-      const b = backend;
-      backend = null;
-      try {
-        await b.shutdown();
-      } catch (err) {
-        report.errors.push(`shutdown error: ${err instanceof Error ? err.message : String(err)}`);
-        report.ok = false;
-      }
+    destroyAllWindows();
+    try {
+      await dispatcher.shutdown();
+    } catch (err) {
+      report.errors.push(`shutdown error: ${err instanceof Error ? err.message : String(err)}`);
+      report.ok = false;
     }
     report.finishedAt = new Date().toISOString();
     writeSmokeReport(report);
@@ -322,66 +526,53 @@ async function runSmokeTest(engine) {
   }
 }
 
-app.whenReady().then(async () => {
-  try {
-    const engine = await loadEngine();
-    allowedMethods = new Set(engine.ALLOWED_DESKTOP_METHODS);
+// Enforce single instance for normal interactive launches so duplicate windows
+// never race on state.json or leave orphaned backends.
+const gotLock = isSmokeTest ? true : app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    showOrCreateMainWindow();
+  });
+
+  app.whenReady().then(async () => {
+    // Always register IPC handlers BEFORE creating any BrowserWindow so renderer
+    // calls receive structured BACKEND_NOT_READY/BACKEND_INIT_FAILED errors instead
+    // of missing-handler or null-dispatch crashes.
+    registerIpcHandlers();
 
     if (isSmokeTest) {
-      await runSmokeTest(engine);
+      await runSmokeTest();
       return;
     }
 
-    backend = new engine.PincullisDesktopBackend({
-      cliPath: engine.cliPath,
-      ...(customStateDir ? { stateDir: resolve(customStateDir) } : {}),
-    });
-
-    ipcMain.handle("pincullis:invoke", async (_event, method, params) => {
-      if (typeof method !== "string" || !allowedMethods.has(method)) {
-        throw new Error(`Disallowed IPC method: ${String(method)}`);
-      }
-      return backend.dispatch(method, params);
-    });
+    try {
+      await initBackend();
+    } catch (err) {
+      // Do NOT crash silently; open window so the UI shows the explicit recovery screen
+      // backed by pincullis:status / pincullis:reinitialize.
+      console.error("Pincullis Desktop backend initialization failed:", err);
+    }
 
     void createWindow();
     buildTray();
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
-      else mainWindow?.show();
+      showOrCreateMainWindow();
     });
-  } catch (err) {
-    console.error("FATAL: Pincullis Desktop failed to start:", err);
-    if (isSmokeTest) {
-      writeSmokeReport({
-        ok: false,
-        isPackaged: app.isPackaged,
-        platform: process.platform,
-        arch: process.arch,
-        errors: [err instanceof Error ? (err.stack ?? err.message) : String(err)],
-      });
+  });
+
+  app.on("before-quit", (event) => {
+    if (shutdownCompleted) return;
+    event.preventDefault();
+    void performGracefulQuit();
+  });
+
+  app.on("window-all-closed", () => {
+    if (isSmokeTest) return;
+    if (process.platform !== "darwin") {
+      void performGracefulQuit();
     }
-    app.exit(1);
-  }
-});
-
-app.on("before-quit", async (event) => {
-  if (!backend) return;
-  app.isQuiting = true;
-  event.preventDefault();
-  const b = backend;
-  backend = null;
-  try {
-    await b.shutdown();
-  } finally {
-    app.quit();
-  }
-});
-
-app.on("window-all-closed", () => {
-  if (isSmokeTest) return;
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
+  });
+}

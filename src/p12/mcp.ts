@@ -365,6 +365,11 @@ export class DesktopStateStore {
         manualServers,
         lastVerificationByServer,
         lastDiscoveryAt: typeof parsed.lastDiscoveryAt === "string" ? parsed.lastDiscoveryAt : undefined,
+        emergencyShutdown: Boolean(parsed.emergencyShutdown),
+        emergencyReason: typeof parsed.emergencyReason === "string" ? parsed.emergencyReason : undefined,
+        revokedServerIds: Array.isArray(parsed.revokedServerIds)
+          ? parsed.revokedServerIds.filter((x): x is string => typeof x === "string")
+          : [],
       };
     } catch {
       return defaultDesktopState();
