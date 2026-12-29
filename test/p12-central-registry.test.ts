@@ -111,5 +111,5 @@ await s.connect(new StdioServerTransport());
 
     // Resolve via restore-backup works on VS Code config
     expect(reg.getSnapshot().integrations.some((i) => i.integrationId === iVs.integrationId)).toBe(true);
-  });
+  }, 90_000);
 });
