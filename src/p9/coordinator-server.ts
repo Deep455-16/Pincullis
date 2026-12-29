@@ -27,6 +27,17 @@ const replayConsumePayloadSchema = z.strictObject({
   operation: z.string().min(1).max(256),
 });
 
+export interface CoordinatorSecurityEvent {
+  source: "coordinator" | "p9";
+  category: "policy" | "auth" | "revocation" | "replay" | "suspicious" | "coordinator" | "audit" | "incident" | "lifecycle";
+  severity: "info" | "low" | "medium" | "high" | "critical";
+  outcome: "allow" | "deny" | "error" | "observed" | "quarantine" | "revoke" | "recover";
+  rule: string;
+  summary: string;
+  actorId?: string;
+  targetId?: string;
+}
+
 export interface P9CoordinatorServerOptions {
   gatewayId: string;
   privateKeyPem: string;
@@ -42,6 +53,7 @@ export interface P9CoordinatorServerOptions {
   trustedTlsTerminator?: boolean;
   maxEntries?: number;
   nowFn?: () => number;
+  onSecurityEvent?: (event: CoordinatorSecurityEvent) => void;
 }
 
 export class P9CoordinatorServer {
@@ -111,6 +123,14 @@ export class P9CoordinatorServer {
       this.intelEngine.onPeerRevoked(revokedId, now, this.registry);
     });
 
+    const emit = (ev: CoordinatorSecurityEvent) => {
+      try {
+        options.onSecurityEvent?.(ev);
+      } catch {
+        // observability hook must never interfere with P9 enforcement decisions
+      }
+    };
+
     const operations: Record<string, P9OperationSpec> = {
       ping: {
         requireAuthorized: true,
@@ -124,6 +144,17 @@ export class P9CoordinatorServer {
         allowUnregistered: true,
         handler: (payload, ctx) => {
           const res = this.registry.register(payload, ctx.now);
+          if (!res.ok) {
+            emit({
+              source: "coordinator",
+              category: res.rule === "p9.coord.revoked" ? "revocation" : "auth",
+              severity: res.rule === "p9.coord.identity-conflict" || res.rule === "p9.coord.revoked" ? "critical" : "medium",
+              outcome: "deny",
+              rule: res.rule,
+              summary: res.reason,
+              actorId: ctx.senderId,
+            });
+          }
           return {
             ok: res.ok,
             statusCode: res.ok ? 200 : res.rule === "p9.coord.identity-conflict" ? 409 : 403,
@@ -136,6 +167,17 @@ export class P9CoordinatorServer {
       "membership.heartbeat": {
         handler: (payload, ctx) => {
           const res = this.registry.heartbeat(payload, ctx.now);
+          if (!res.ok) {
+            emit({
+              source: "coordinator",
+              category: res.rule === "p9.coord.revoked" ? "revocation" : "auth",
+              severity: res.rule === "p9.coord.revoked" ? "critical" : "medium",
+              outcome: "deny",
+              rule: res.rule,
+              summary: res.reason,
+              actorId: ctx.senderId,
+            });
+          }
           return {
             ok: res.ok,
             statusCode: res.ok ? 200 : 401,
@@ -150,6 +192,20 @@ export class P9CoordinatorServer {
         requiredRoles: ["authority", "coordinator"],
         handler: (payload, ctx) => {
           const res = this.registry.applyMembershipAction(payload, ctx.now);
+          const action = (payload as { action?: string; targetGatewayId?: string } | null)?.action;
+          const targetId = (payload as { targetGatewayId?: string } | null)?.targetGatewayId;
+          if (!res.ok || action === "revoke") {
+            emit({
+              source: "coordinator",
+              category: action === "revoke" ? "revocation" : "coordinator",
+              severity: action === "revoke" ? "critical" : "high",
+              outcome: res.ok ? "revoke" : "deny",
+              rule: res.rule,
+              summary: res.ok ? `Gateway "${targetId ?? "unknown"}" revoked` : res.reason,
+              actorId: ctx.senderId,
+              targetId,
+            });
+          }
           return {
             ok: res.ok,
             statusCode: res.ok ? 200 : 403,
@@ -172,6 +228,17 @@ export class P9CoordinatorServer {
         requiredRoles: ["policy_publisher", "authority"],
         handler: (payload, ctx) => {
           const res = this.policyStore.applyBundle(payload, this.registry, ctx.now);
+          if (!res.ok) {
+            emit({
+              source: "coordinator",
+              category: "policy",
+              severity: "critical",
+              outcome: "deny",
+              rule: res.rule,
+              summary: res.reason,
+              actorId: ctx.senderId,
+            });
+          }
           return {
             ok: res.ok,
             statusCode: res.ok ? 200 : 409,
@@ -197,6 +264,17 @@ export class P9CoordinatorServer {
         requiredRoles: ["intel_reporter", "authority", "gateway"],
         handler: (payload, ctx) => {
           const res = this.intelEngine.ingestObservation(payload, this.registry, ctx.now);
+          if (!res.accepted) {
+            emit({
+              source: "coordinator",
+              category: "suspicious",
+              severity: res.rule === "p9.intel.secret-leak-blocked" ? "high" : "medium",
+              outcome: "deny",
+              rule: res.rule,
+              summary: res.reason,
+              actorId: ctx.senderId,
+            });
+          }
           return {
             ok: res.accepted,
             statusCode: res.accepted ? 200 : 400,
@@ -235,6 +313,16 @@ export class P9CoordinatorServer {
             return { ok: false, statusCode: 400, rule: "p9.replay.malformed", error: "invalid replay.consume payload" };
           }
           if (parsed.data.gatewayId !== ctx.senderId) {
+            emit({
+              source: "coordinator",
+              category: "auth",
+              severity: "critical",
+              outcome: "deny",
+              rule: "p9.coord.identity-conflict",
+              summary: "replay.consume gatewayId does not match authenticated sender",
+              actorId: ctx.senderId,
+              targetId: parsed.data.gatewayId,
+            });
             return {
               ok: false,
               statusCode: 403,
@@ -249,6 +337,17 @@ export class P9CoordinatorServer {
             operation: parsed.data.operation,
             now: ctx.now,
           });
+          if (!res.accepted) {
+            emit({
+              source: "coordinator",
+              category: "replay",
+              severity: res.rule === "p9.replay.rollback" || res.rule === "p9.replay.state-corrupt" ? "critical" : "high",
+              outcome: "deny",
+              rule: res.rule,
+              summary: res.reason,
+              actorId: ctx.senderId,
+            });
+          }
           return {
             ok: res.accepted,
             statusCode: res.accepted ? 200 : res.duplicate ? 409 : 503,

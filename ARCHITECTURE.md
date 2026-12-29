@@ -20,6 +20,7 @@
 | `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`, schema `1.1.0`), `migrateReportV1ToV1_1`, P6 hardening evidence, anti-masking invariants, and `O_NOFOLLOW` atomic writes |
 | `src/p8.ts` | P8 identity-aware authorization, trust floor enforcement, HMAC-chained audit log, and process-local replay guard |
 | `src/p9.ts`, `src/p9/` | P9 distributed MCP security: multi-gateway coordination, signed policy bundles, corroborated threat intelligence, mutual Ed25519 RPC, and distributed replay backends |
+| `src/p10.ts`, `src/p10/` | P10 security operations & observability: sanitized security events, tamper-evident audit vs ops logs, health/readiness endpoints, deduplicated alerting, authorized incident response, unified audit verification |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call
@@ -57,3 +58,7 @@ Details, rule table and platform matrix: README.
 ## P9 distributed MCP security
 
 When `manifest.p9` is configured (`mode !== "off"`), `proxy.ts` layers `P9GatewayRuntime` around P8 and the P1–P7 pipeline (additive deny-only + atomic distributed replay; zero silent fallback to P8 process-local state on backend outage). P8 audit logs are automatically scoped to `pincullis.p8.<gateway_id>.audit.jsonl` so distinct gateways can share a deployment directory while duplicate instances claiming the same `gateway_id` remain blocked. See [P9_ARCHITECTURE.md](P9_ARCHITECTURE.md).
+
+## P10 security operations & observability
+
+When `manifest.p10` is configured (`mode: "active"`), `proxy.ts` starts `P10OperationsRuntime` to record sanitized, HMAC-chained security events, detect incidents with deduplicated alerts, and optionally serve secret-free `/healthz`/`/readyz` probes (requiring Bearer auth on non-loopback binds). Observability is strictly separated from authorization and never weakens P1–P9 enforcement. See [P10_ARCHITECTURE.md](P10_ARCHITECTURE.md).

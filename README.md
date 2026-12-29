@@ -355,3 +355,22 @@ and replay state/checkpoints; non-loopback coordinator binds require TLS 1.3 + m
 (plain HTTP is restricted to loopback development). Cross-platform Ubuntu/Linux and
 Windows Server 2025 CI validation (Node 20/22/24) is deferred until P10 and P11 are
 complete. Single-coordinator topology only (no Raft/multi-node consensus).
+
+## P10: security operations & observability (local implementation complete)
+
+P10 adds structured sanitized security events (`p10.event/1`), a tamper-evident
+HMAC-chained security audit store separated from operational logs, `/healthz` and
+`/readyz` monitoring (`P10HealthServer`), deterministic deduplicated alerting
+(6 incident rules persisted in HMAC-authenticated `alerts.state.json`),
+P9-authorized incident response workflows (quarantine, sticky revocation, safe
+recovery, HMAC-verified bounded evidence bundles), unified P7/P8/P9/P10 audit
+verification, and `pincullis ops status|health|audit-verify|incidents`.
+
+See [P10_SPECIFICATION.md](P10_SPECIFICATION.md),
+[P10_ARCHITECTURE.md](P10_ARCHITECTURE.md), and
+[P10_IMPLEMENTATION.md](P10_IMPLEMENTATION.md).
+
+**Status:** Implemented and locally verified on macOS on branch `phase/p10-security-operations`
+(zero new dependencies). Ubuntu/Linux and Windows Server 2025 CI validation
+(Node 20/22/24) is deferred until P11 completes. No external SIEM/OTLP exporter
+is built in.
