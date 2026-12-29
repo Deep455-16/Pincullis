@@ -162,3 +162,64 @@ export function verifyDownloadedArtifact(buffer: Buffer, expectedSha256: string)
     actualSha256,
   };
 }
+
+export interface StagedUpdatePlan {
+  currentVersion: string;
+  targetVersion: string;
+  releaseUrl: string;
+  sha256: string;
+  stagedAt: string;
+  rollbackVersion: string;
+  requiresUserConsent: true;
+  codeSigningConfigured: boolean;
+}
+
+export function stageUpdatePlan(check: UpdateCheckResult): StagedUpdatePlan {
+  if (!check.verified || !check.updateAvailable || !check.latestVersion || !check.releaseUrl || !check.sha256) {
+    throw new Error(`cannot stage unverified or unavailable update: ${check.reason}`);
+  }
+  return {
+    currentVersion: check.currentVersion,
+    targetVersion: check.latestVersion,
+    releaseUrl: check.releaseUrl,
+    sha256: check.sha256,
+    stagedAt: new Date().toISOString(),
+    rollbackVersion: check.currentVersion,
+    requiresUserConsent: true,
+    codeSigningConfigured: check.codeSigningConfigured,
+  };
+}
+
+export interface UpdateRollbackRecord {
+  fromVersion: string;
+  restoredVersion: string;
+  reason: string;
+  rolledBackAt: string;
+  integrityHash: string;
+}
+
+export function recordUpdateRollback(fromVersion: string, restoredVersion: string, reason: string): UpdateRollbackRecord {
+  const rolledBackAt = new Date().toISOString();
+  const payload = { fromVersion, restoredVersion, reason, rolledBackAt };
+  return { ...payload, integrityHash: sha256Hex(JSON.stringify(payload)) };
+}
+
+export function getUpdateStatus(options: { currentVersion?: string; trustedKeyConfigured?: boolean; codeSigningConfigured?: boolean } = {}): {
+  currentVersion: string;
+  autoUpdateEnabled: boolean;
+  trustedKeyConfigured: boolean;
+  codeSigningConfigured: boolean;
+  note: string;
+} {
+  const trustedKeyConfigured = options.trustedKeyConfigured ?? Boolean(process.env.PINCULLIS_UPDATE_PUBLIC_KEY);
+  const codeSigningConfigured = options.codeSigningConfigured ?? Boolean(process.env.PINCULLIS_CODE_SIGNING_CONFIGURED === "1");
+  return {
+    currentVersion: options.currentVersion ?? PINCULLIS_VERSION,
+    autoUpdateEnabled: trustedKeyConfigured,
+    trustedKeyConfigured,
+    codeSigningConfigured,
+    note: trustedKeyConfigured
+      ? "Update signature verification key is configured."
+      : "Automatic network updates are disabled until a trusted Ed25519 release public key is configured.",
+  };
+}

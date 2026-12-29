@@ -1,0 +1,73 @@
+name: desktop-installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "desktop/**"
+      - "src/p12/**"
+      - ".github/workflows/desktop-installers.yml"
+
+jobs:
+  build-installers:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Build core engine and desktop UI
+        run: npm ci --engine-strict && npm run build && npm run verify:desktop
+      - name: Install Electron packaging dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Build macOS installers (dmg + zip)
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
+        run: npm run dist:mac
+      - name: Build Windows installers (NSIS + portable)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
+        run: npm run dist:win
+      - name: Build Linux installers (AppImage + deb)
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: npm run dist:linux
+      - name: Verify built installer artifacts and SHA-256 digests
+        run: node desktop/scripts/verify-installer.mjs desktop/release
+      - name: Note signing status
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.MAC_CSC_LINK }}" ] && [ -z "${{ secrets.WIN_CSC_LINK }}" ]; then
+            echo "UNSIGNED BUILD: code-signing secrets are not configured in repository secrets."
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pincullis-desktop-${{ matrix.os }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+          if-no-files-found: error
