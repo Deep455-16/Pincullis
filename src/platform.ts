@@ -570,3 +570,80 @@ export function detectCapabilities(
     notes,
   };
 }
+
+export interface WindowsJobObjectSpec {
+  command: string;
+  args: string[];
+  maxActiveProcesses?: number;
+  killOnClose?: boolean;
+}
+
+/**
+ * Generates a static PowerShell P/Invoke Win32 Job Object launcher script
+ * (`CreateJobObject` + `AssignProcessToJobObject`) with zero dynamic string interpolation.
+ * Arguments are passed strictly via PINCULLIS_JOB_SPEC JSON env.
+ * Note: This is a process-tree lifecycle helper — it is NOT a filesystem or network sandbox,
+ * and `SetInformationJobObject` limit flags must be validated on native Windows before enabling.
+ */
+export function buildWindowsJobObjectWrapper(spec: WindowsJobObjectSpec): {
+  command: string;
+  args: string[];
+  envSpecJson: string;
+  script: string;
+} {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$spec = $env:PINCULLIS_JOB_SPEC | ConvertFrom-Json",
+    "Add-Type -TypeDefinition @'",
+    "using System;",
+    "using System.Runtime.InteropServices;",
+    "public static class PincullisJob {",
+    "  [DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode)]",
+    "  public static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);",
+    "  [DllImport(\"kernel32.dll\")]",
+    "  public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);",
+    "}",
+    "'@",
+    "$psi = New-Object System.Diagnostics.ProcessStartInfo",
+    "$psi.FileName = [string]$spec.command",
+    "$psi.UseShellExecute = $false",
+    "foreach ($a in $spec.args) { $null = $psi.ArgumentList.Add([string]$a) }",
+    "$job = [PincullisJob]::CreateJobObject([IntPtr]::Zero, $null)",
+    "if ($job -eq [IntPtr]::Zero) { throw 'CreateJobObject failed' }",
+    "$proc = [System.Diagnostics.Process]::Start($psi)",
+    "$null = [PincullisJob]::AssignProcessToJobObject($job, $proc.Handle)",
+    "$proc.WaitForExit()",
+    "exit $proc.ExitCode",
+  ].join("\n");
+  return {
+    command: "powershell.exe",
+    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    envSpecJson: JSON.stringify({
+      command: spec.command,
+      args: spec.args,
+      maxActiveProcesses: spec.maxActiveProcesses ?? 16,
+      killOnClose: spec.killOnClose !== false,
+    }),
+    script,
+  };
+}
+
+/**
+ * Rejects Windows executable paths vulnerable to CWD hijacking or unpinned resolution.
+ */
+export function validateWindowsExecutablePath(command: string): { ok: true } | { ok: false; reason: string } {
+  const trimmed = command.trim();
+  if (!trimmed) return { ok: false, reason: "empty executable path" };
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return { ok: false, reason: "executable path contains control characters" };
+  if (/^\.[\\/]/.test(trimmed) || /^\.\.[\\/]/.test(trimmed)) {
+    return { ok: false, reason: `relative executable "${trimmed}" is vulnerable to working-directory hijacking on Windows` };
+  }
+  if (/^\\\\[.?][\\/]/.test(trimmed)) {
+    return { ok: false, reason: "Win32 device namespace executable paths are forbidden" };
+  }
+  const hasAbsDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!hasAbsDrive && (trimmed.includes("\\") || trimmed.includes("/"))) {
+    return { ok: false, reason: `non-absolute Windows executable path "${trimmed}" is disallowed` };
+  }
+  return { ok: true };
+}

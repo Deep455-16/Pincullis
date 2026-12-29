@@ -21,6 +21,7 @@ import {
   validatePolicyYaml,
   type GeneratedPolicyResult,
 } from "./policy-editor.js";
+import { assessBypassPosture, isolateCredentialsFromConfig, SecretVaultStore, type BypassPostureReport } from "./bypass-mitigation.js";
 import { ApprovalBroker, type ApprovalRecord, type ApprovalRequestInput, type ApprovalDecisionOutcome } from "./approvals.js";
 import { CentralMcpRegistry, type ConflictResolution, type RegistryIntegration, type RegistrySnapshot, type SyncActionResult, type SyncPreviewResult } from "./registry.js";
 import { defaultTransportRegistry, TransportRegistry } from "./transports.js";
@@ -120,6 +121,7 @@ export class PincullisDesktopBackend {
   private readonly gateway: GatewaySupervisor;
   private readonly registry: CentralMcpRegistry;
   readonly approvals: ApprovalBroker;
+  private readonly secretVault: SecretVaultStore;
   private readonly adapters = new AgentAdapterRegistry();
   private readonly transports: TransportRegistry = defaultTransportRegistry;
   private state: DesktopState;
@@ -138,6 +140,7 @@ export class PincullisDesktopBackend {
     this.gateway = new GatewaySupervisor({ stateDir: this.stateDir });
     this.registry = new CentralMcpRegistry({ stateDir: this.stateDir, cliPath: this.cliPath, cwd: this.cwd });
     this.approvals = new ApprovalBroker({ stateDir: this.stateDir });
+    this.secretVault = new SecretVaultStore(this.stateDir);
     this.state = this.stateStore.load();
 
     for (const custom of this.state.customAgents) {
@@ -915,6 +918,21 @@ export class PincullisDesktopBackend {
     return this.approvals.requestApproval(input);
   }
 
+  async assessBypassPosture(): Promise<BypassPostureReport> {
+    if (this.lastServers.length === 0) await this.discoverAgents();
+    return assessBypassPosture(this.lastServers);
+  }
+
+  isolateServerCredentials(rawInput: unknown): { refId: string; isolatedKeys: string[]; vaultPath: string } {
+    const schema = z.strictObject({
+      configPath: z.string().min(1),
+      serverName: z.string().min(1),
+      confirm: z.boolean().refine((v) => v === true, "explicit confirmation required"),
+    });
+    const input = parseOrThrow(schema, rawInput, "bypass.isolate.invalid");
+    return isolateCredentialsFromConfig(input.configPath, input.serverName, this.secretVault);
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -1043,6 +1061,10 @@ export class PincullisDesktopBackend {
         return this.listApprovals(params);
       case "decideApproval":
         return this.decideApproval(params);
+      case "assessBypassPosture":
+        return this.assessBypassPosture();
+      case "isolateServerCredentials":
+        return this.isolateServerCredentials(params);
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }
