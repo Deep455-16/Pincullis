@@ -346,15 +346,51 @@ function sanitizeAndValidateArgValue(
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Supports **, * and ?. Relative patterns start at base. A trailing /** also matches the folder itself. */
-export function globToRegExp(pattern: string, base: string, flags = ""): RegExp {
+const DARWIN_SYSTEM_ROOT_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["/tmp", "/private/tmp"],
+  ["/var", "/private/var"],
+  ["/etc", "/private/etc"],
+];
+
+function expandGlobPattern(pattern: string): string {
   let glob = pattern.replace(/\\/g, "/").normalize("NFC").replace(/^\.\//, "");
   const homePosix = homedir().replace(/\\/g, "/").replace(/\/+$/, "").normalize("NFC");
   if (glob === "~") glob = homePosix;
   else if (glob.startsWith("~/")) glob = `${homePosix}/${glob.slice(2)}`;
+  return glob;
+}
+
+/**
+ * Canonicalizes macOS OS-level system symlink roots (/tmp, /var, /etc -> /private/*)
+ * on a POSIX-normalized path or glob pattern.
+ * Only rewrites exact root matches or a root followed by "/".
+ * Never follows arbitrary user-controlled symlinks.
+ */
+export function canonicalizeDarwinSystemRoot(
+  posixPath: string,
+  platform: NodeJS.Platform = process.platform,
+  caseInsensitive = false,
+): string {
+  if (platform !== "darwin") return posixPath;
+  const cmp = caseInsensitive ? posixPath.toLowerCase() : posixPath;
+  for (const [alias, target] of DARWIN_SYSTEM_ROOT_ALIASES) {
+    if (cmp === alias) return target;
+    if (cmp.startsWith(`${alias}/`)) return `${target}${posixPath.slice(alias.length)}`;
+  }
+  return posixPath;
+}
+
+/** Supports **, * and ?. Relative patterns start at base. A trailing /** also matches the folder itself. */
+export function globToRegExp(
+  pattern: string,
+  base: string,
+  flags = "",
+  platform: NodeJS.Platform = process.platform,
+): RegExp {
+  let glob = expandGlobPattern(pattern);
   const normBase = base.replace(/\\/g, "/").replace(/\/+$/, "").normalize("NFC");
 
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     if (glob === "/") return new RegExp("^[A-Za-z]:/?$", flags);
     if (glob === "/**") return new RegExp("^(?:[A-Za-z]:)?(?:/.*)?$", flags);
     if (glob.startsWith("/") && !glob.startsWith("//")) {
@@ -368,6 +404,31 @@ export function globToRegExp(pattern: string, base: string, flags = ""): RegExp 
   const body = glob.split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/).map((part) =>
     part === "**/" ? "(?:.*/)?" : part === "/**" ? "(?:/.*)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : escape(part)).join("");
   return new RegExp(`^${prefix}${body}$`, flags);
+}
+
+/**
+ * Matches a POSIX-normalized candidate path against a policy glob pattern across
+ * base/realBase and, on macOS, OS-level system symlink root aliases (/tmp, /var, /etc -> /private/*).
+ * Never resolves user-controlled symlinks in the pattern.
+ */
+export function matchesPolicyGlob(
+  pattern: string,
+  candidate: string,
+  base: string,
+  realBase: string,
+  flags = "",
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const expanded = expandGlobPattern(pattern);
+  const canonical = canonicalizeDarwinSystemRoot(expanded, platform, flags.includes("i"));
+  const variants = canonical === expanded ? [expanded] : [expanded, canonical];
+  const bases = base === realBase ? [base] : [base, realBase];
+  for (const variant of variants) {
+    for (const b of bases) {
+      if (globToRegExp(variant, b, flags, platform).test(candidate)) return true;
+    }
+  }
+  return false;
 }
 
 const toPosix = (p: string): string => p.replace(/\\/g, "/");
@@ -467,7 +528,14 @@ function checkPath(
     return blocked("path.unresolvable", "none; the path cannot be resolved safely");
   }
 
-  const forms = [...new Set([lexical, real].map((p) => toPosix(p)).flatMap((p) => [p, p.normalize("NFC")]))];
+  const lexicalPosix = toPosix(lexical);
+  const realPosix = toPosix(real);
+  const forms = [
+    ...new Set(
+      [lexicalPosix, canonicalizeDarwinSystemRoot(lexicalPosix), realPosix]
+        .flatMap((p) => [p, p.normalize("NFC")]),
+    ),
+  ];
   const lexicalBase = toPosix(resolve(base));
   const normRealBase = toPosix(realBase);
   const protectedAncestors = [lexicalBase, normRealBase];
@@ -520,11 +588,11 @@ function checkPath(
   }
 
   for (const [i, glob] of policy.deny.paths.entries())
-    if (forms.some((p) => globToRegExp(glob, base, "i").test(p) || globToRegExp(glob, realBase, "i").test(p)))
+    if (forms.some((p) => matchesPolicyGlob(glob, p, base, realBase, "i")))
       return blocked(`deny.paths[${i}]`, `remove "${glob}" from ${rule}.deny.paths`);
-  const realNorm = toPosix(real).normalize("NFC");
+  const realNorm = realPosix.normalize("NFC");
   const allowFlags = process.platform === "win32" ? "i" : "";
-  if (!policy.allow.paths.some((g) => globToRegExp(g, base, allowFlags).test(realNorm) || globToRegExp(g, realBase, allowFlags).test(realNorm)))
+  if (!policy.allow.paths.some((g) => matchesPolicyGlob(g, realNorm, base, realBase, allowFlags)))
     return blocked("allow.paths", `add "${realNorm}" to ${rule}.allow.paths`);
   return { path: real };
 }
