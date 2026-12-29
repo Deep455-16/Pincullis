@@ -43,7 +43,7 @@ const server = z.strictObject({
   tools: z.record(z.string(), tool).default({}),
 });
 
-const schema = z.strictObject({
+export const manifestSchema = z.strictObject({
   version: z.literal(1),
   default: z.literal("deny"),
   servers: z.record(z.string(), server),
@@ -57,12 +57,12 @@ export type ArgRule = z.infer<typeof argRuleSchema>;
 export type SandboxConfig = z.infer<typeof sandboxConfigSchema>;
 export type ToolPolicy = z.infer<typeof tool>;
 export type ServerConfig = z.infer<typeof server>;
-export type Manifest = z.infer<typeof schema> & { dir: string; file: string };
+export type Manifest = z.infer<typeof manifestSchema> & { dir: string; file: string };
 
 export function loadManifest(file: string): Manifest {
   const resolved = resolve(file);
   const raw = safeReadFileNoFollow(resolved, { allowDarwinSystemRoots: true });
-  const manifest = schema.parse(parse(raw));
+  const manifest = manifestSchema.parse(parse(raw));
   if (manifest.p8) {
     const reserved = p8ReservedEnvNames(manifest.p8);
     for (const [serverName, serverConfig] of Object.entries(manifest.servers)) {

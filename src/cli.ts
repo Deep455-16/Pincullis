@@ -31,7 +31,9 @@ import {
   verifyAllSecurityAudits,
   type P10Severity,
 } from "./p10.js";
-import { isAbsolute, join, resolve } from "node:path";
+import { PincullisDesktopBackend, PincullisDesktopServer } from "./p12.js";
+import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
 const command = (name: string, description: string) =>
@@ -479,6 +481,38 @@ opsCmd
     const engine = new P10AlertEngine({ persistence: { stateDir: opts.stateDir, hmacKey: key } });
     const alerts = engine.listAlerts({ minSeverity: opts.severity as P10Severity | undefined });
     console.log(opts.json ? JSON.stringify({ alerts }, null, 2) : JSON.stringify({ alerts }));
+  });
+
+program
+  .command("desktop")
+  .description("launch the authenticated loopback-only Pincullis Desktop management UI and API")
+  .option("--port <port>", "loopback port (0 for ephemeral)", "0")
+  .option("--state-dir <dir>", "desktop state directory")
+  .option("--json", "print server URL and metadata as JSON")
+  .action(async (opts: { port: string; stateDir?: string; json?: boolean }) => {
+    const port = Number(opts.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port: ${opts.port}`);
+    const cliDir = dirname(fileURLToPath(import.meta.url));
+    const uiDir = resolve(cliDir, "..", "desktop", "ui");
+    const backend = new PincullisDesktopBackend({
+      stateDir: opts.stateDir,
+      cliPath: fileURLToPath(import.meta.url),
+    });
+    const server = new PincullisDesktopServer({ backend, host: "127.0.0.1", port, uiDir });
+    const info = await server.start();
+    if (opts.json) {
+      console.log(JSON.stringify({ url: info.url, host: info.host, port: info.port, stateDir: backend.stateDir }));
+    } else {
+      console.log(`Pincullis Desktop listening at ${info.url} (loopback-only, authenticated)`);
+      console.log(`State directory: ${backend.stateDir}`);
+    }
+    await new Promise<void>((resolvePromise) => {
+      const stop = () => {
+        void Promise.all([server.close(), backend.shutdown()]).finally(resolvePromise);
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
   });
 
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
