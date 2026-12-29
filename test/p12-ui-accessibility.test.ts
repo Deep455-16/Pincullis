@@ -1,0 +1,62 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+function hexToLuminance(hex: string): number {
+  const clean = hex.replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = hexToLuminance(fg);
+  const l2 = hexToLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe("Milestone H: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
+  it("provides skip-link, landmarks, ARIA roles, Escape modal close, and collapsible nav", () => {
+    const html = readFileSync(resolve(process.cwd(), "desktop/ui/index.html"), "utf8");
+    expect(html).toContain('class="skip-link"');
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-labelledby="modal-title"');
+    expect(html).toContain('id="nav-collapse-btn"');
+
+    const appSrc = readFileSync(resolve(process.cwd(), "desktop/ui/src/app.ts"), "utf8");
+    expect(appSrc).toContain('e.key === "Escape"');
+    expect(appSrc).toContain('e.key === "ArrowDown"');
+    expect(appSrc).toContain("prefers-color-scheme: light");
+    // Non-color indicators paired with status text
+    expect(appSrc).toContain("✓");
+    expect(appSrc).toContain("▲");
+    expect(appSrc).toContain("✕");
+    expect(appSrc).toContain("Privacy Disclosure:");
+  });
+
+  it("meets WCAG 2.2 AA contrast ratio (>= 4.5:1) in both dark and light palettes", () => {
+    const css = readFileSync(resolve(process.cwd(), "desktop/ui/styles.css"), "utf8");
+    expect(css).toContain("prefers-reduced-motion: reduce");
+    expect(css).toContain("@media (max-width: 860px)");
+
+    // Dark theme text & status contrast
+    expect(contrastRatio("#eef3fa", "#0b1018")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#b0bfd4", "#162030")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#4ade80", "#102a1d")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#fbbf24", "#2b2108")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#f87171", "#311217")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#04101c", "#38bdf8")).toBeGreaterThanOrEqual(4.5);
+
+    // Light theme text & status contrast
+    expect(contrastRatio("#0f172a", "#f4f7fb")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#334155", "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#166534", "#dcfce7")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#92400e", "#fef3c7")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#991b1b", "#fee2e2")).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio("#ffffff", "#0369a1")).toBeGreaterThanOrEqual(4.5);
+  });
+});

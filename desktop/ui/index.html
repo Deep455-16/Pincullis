@@ -7,16 +7,18 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div id="app" class="shell">
-    <aside class="sidebar" aria-label="Primary navigation">
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">P</div>
         <div>
           <div class="brand-name">Pincullis</div>
           <div class="brand-sub">MCP Security Desktop</div>
         </div>
+        <button id="nav-collapse-btn" class="btn btn-ghost btn-sm nav-collapse-btn" type="button" aria-expanded="true" aria-controls="nav" aria-label="Toggle navigation menu">Menu</button>
       </div>
-      <nav id="nav" class="nav" role="tablist" aria-orientation="vertical"></nav>
+      <nav id="nav" class="nav" role="tablist" aria-orientation="vertical" aria-label="Control center sections"></nav>
       <div class="sidebar-footer">
         <button id="wizard-launch-btn" class="btn btn-secondary btn-block" type="button">Setup Wizard</button>
         <button id="theme-toggle-btn" class="btn btn-ghost btn-block" type="button" aria-label="Toggle color theme">Toggle Theme</button>
@@ -35,8 +37,8 @@
       </section>
     </main>
   </div>
-  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
-  <div id="toast-root" class="toast-root" aria-live="assertive"></div>
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
+  <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
   <script type="module" src="./dist/app.js"></script>
 </body>
 </html>
