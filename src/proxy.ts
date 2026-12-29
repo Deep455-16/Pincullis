@@ -57,7 +57,12 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     actorId?: string,
   ) => {
     if (!p10) return;
-    p10.recordEvent({ source: "gateway", category, severity, outcome, rule, summary, actorId });
+    try {
+      p10.recordEvent({ source: "gateway", category, severity, outcome, rule, summary, actorId });
+    } catch (e) {
+      // Observability write failure on a denial path must never alter or mask authoritative enforcement.
+      process.stderr.write(`pincullis p10 observability error: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
   };
   const refuse = (problems: Problem[]) => {
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);

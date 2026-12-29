@@ -1,16 +1,17 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { z } from "zod";
 import { p8TrustSchema, type P8Trust } from "../p8.js";
 import { applyOwnerOnlyPermissions } from "../platform.js";
 import { safeAtomicWriteNoFollow } from "../safefs.js";
-import type { CoordinationRegistry } from "./coordination.js";
+import { withP9FileLock, type CoordinationRegistry } from "./coordination.js";
 import {
   canonicalJson,
   hmacSha256Hex,
   isValidAuditKey,
   p9GatewayIdSchema,
   safeEqualHex,
+  safeJsonParse,
   sha256Hex,
   signPayload,
   verifyPayload,
@@ -99,13 +100,20 @@ function extractStrings(value: unknown, out: string[], depth = 0): void {
   }
 }
 
+function normalizePolicyPath(p: string): string {
+  const slashes = p.replace(/\\/g, "/");
+  const normalized = posix.normalize(slashes);
+  return normalized.toLowerCase().replace(/\/+$/, "");
+}
+
 function pathMatches(pattern: string, candidate: string): boolean {
-  const normPat = pattern.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
-  const normCand = candidate.replace(/\\/g, "/").toLowerCase();
-  if (normPat.endsWith("/**") || normPat.endsWith("/*")) {
-    const base = normPat.slice(0, normPat.lastIndexOf("/"));
+  const normPatRaw = pattern.replace(/\\/g, "/");
+  const normCand = normalizePolicyPath(candidate);
+  if (normPatRaw.endsWith("/**") || normPatRaw.endsWith("/*")) {
+    const base = normalizePolicyPath(normPatRaw.slice(0, normPatRaw.lastIndexOf("/")));
     return normCand === base || normCand.startsWith(base + "/");
   }
+  const normPat = normalizePolicyPath(normPatRaw);
   return normCand === normPat || normCand.startsWith(normPat + "/");
 }
 
@@ -216,48 +224,52 @@ export class DistributedPolicyStore {
 
   private loadFromDisk(): void {
     if (!existsSync(this.stateFile)) return;
-    let wrapper: { payload?: unknown; mac?: unknown };
-    try {
-      wrapper = JSON.parse(readFileSync(this.stateFile, "utf8"));
-    } catch {
-      throw new Error("P9 distributed policy state file is corrupt");
-    }
-    if (!wrapper.payload || typeof wrapper.mac !== "string") {
-      throw new Error("P9 distributed policy state schema is invalid");
-    }
-    const serialized = canonicalJson(wrapper.payload);
-    const expected = hmacSha256Hex(this.hmacKey, `p9.policy.state/1:${serialized}`);
-    if (!safeEqualHex(wrapper.mac, expected)) {
-      throw new Error("P9 distributed policy state integrity verification failed (tampered)");
-    }
-    const payload = wrapper.payload as PersistedPolicyState;
-    if (!Number.isSafeInteger(payload.highWaterVersion) || payload.highWaterVersion < 0 || typeof payload.lastPolicyHash !== "string") {
-      throw new Error("P9 distributed policy state fields are invalid");
-    }
-    if (payload.activePolicy) {
-      const parsed = signedPolicyBundleSchema.safeParse(payload.activePolicy);
-      if (!parsed.success) {
-        throw new Error("P9 persisted active policy bundle failed schema validation");
+    withP9FileLock(`${this.stateFile}.lock`, 5_000, () => {
+      let wrapper: { payload?: unknown; mac?: unknown };
+      try {
+        wrapper = safeJsonParse(readFileSync(this.stateFile, "utf8")) as { payload?: unknown; mac?: unknown };
+      } catch {
+        throw new Error("P9 distributed policy state file is corrupt");
       }
-    }
-    this.state = {
-      highWaterVersion: payload.highWaterVersion,
-      lastPolicyHash: payload.lastPolicyHash,
-      activePolicy: payload.activePolicy,
-      history: Array.isArray(payload.history) ? payload.history.slice(-this.config.max_history) : [],
-      conflicts: Array.isArray(payload.conflicts) ? payload.conflicts.slice(-this.config.max_history) : [],
-    };
+      if (!wrapper || typeof wrapper !== "object" || !wrapper.payload || typeof wrapper.mac !== "string") {
+        throw new Error("P9 distributed policy state schema is invalid");
+      }
+      const serialized = canonicalJson(wrapper.payload);
+      const expected = hmacSha256Hex(this.hmacKey, `p9.policy.state/1:${serialized}`);
+      if (!safeEqualHex(wrapper.mac, expected)) {
+        throw new Error("P9 distributed policy state integrity verification failed (tampered)");
+      }
+      const payload = wrapper.payload as PersistedPolicyState;
+      if (!Number.isSafeInteger(payload.highWaterVersion) || payload.highWaterVersion < 0 || typeof payload.lastPolicyHash !== "string") {
+        throw new Error("P9 distributed policy state fields are invalid");
+      }
+      if (payload.activePolicy) {
+        const parsed = signedPolicyBundleSchema.safeParse(payload.activePolicy);
+        if (!parsed.success) {
+          throw new Error("P9 persisted active policy bundle failed schema validation");
+        }
+      }
+      this.state = {
+        highWaterVersion: payload.highWaterVersion,
+        lastPolicyHash: payload.lastPolicyHash,
+        activePolicy: payload.activePolicy,
+        history: Array.isArray(payload.history) ? payload.history.slice(-this.config.max_history) : [],
+        conflicts: Array.isArray(payload.conflicts) ? payload.conflicts.slice(-this.config.max_history) : [],
+      };
+    });
   }
 
   private saveToDisk(): void {
-    const serialized = canonicalJson(this.state);
-    const mac = hmacSha256Hex(this.hmacKey, `p9.policy.state/1:${serialized}`);
-    safeAtomicWriteNoFollow(
-      this.stateFile,
-      JSON.stringify({ payload: this.state, mac }) + "\n",
-      0o600,
-      { rejectHardlinks: true },
-    );
+    withP9FileLock(`${this.stateFile}.lock`, 5_000, () => {
+      const serialized = canonicalJson(this.state);
+      const mac = hmacSha256Hex(this.hmacKey, `p9.policy.state/1:${serialized}`);
+      safeAtomicWriteNoFollow(
+        this.stateFile,
+        JSON.stringify({ payload: this.state, mac }) + "\n",
+        0o600,
+        { rejectHardlinks: true },
+      );
+    });
   }
 
   getActivePolicy(): SignedPolicyBundle | undefined {

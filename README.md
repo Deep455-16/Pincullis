@@ -374,3 +374,17 @@ See [P10_SPECIFICATION.md](P10_SPECIFICATION.md),
 (zero new dependencies). Ubuntu/Linux and Windows Server 2025 CI validation
 (Node 20/22/24) is deferred until P11 completes. No external SIEM/OTLP exporter
 is built in.
+
+## P11: independent validation & release readiness
+
+P11 performs an independent cross-phase audit across P1–P10, hardens
+distributed policy `denyPaths` normalization (`posix.normalize`), adds
+`withP9FileLock` + `safeJsonParse` protection to persisted P9 state and gateway
+audit chains, isolates P10 observability errors on denial paths, adds
+[test/p11-validation.test.ts](test/p11-validation.test.ts), and consolidates
+`.github/workflows/ci.yml` into a single 9-job matrix
+(`ubuntu-latest`, `macos-latest`, `windows-latest` × Node `20`, `22`, `24`).
+See [P11_RELEASE_READINESS.md](P11_RELEASE_READINESS.md).
+
+**Release governance:** No release tag, npm publish, or deployment is performed
+without explicit user approval.

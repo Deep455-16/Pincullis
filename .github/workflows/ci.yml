@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
 
 jobs:
-  p7:
-    name: P7 (${{ matrix.os }}, Node ${{ matrix.node }})
+  validate:
+    name: Validate (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [20, 22, 24]
@@ -24,42 +24,17 @@ jobs:
       - run: npm ci --engine-strict
       - run: npm run lint
       - run: npm run build
-      - run: npm test
-      - name: P7 security regression verification (PASS/FAIL)
+      - name: Complete test suite (P1-P11)
+        run: npm test
+      - name: Dedicated P8-P11 security verification
+        run: npx vitest run test/p8.test.ts test/p8-integration.test.ts test/p9-coordination.test.ts test/p9-policy-intel.test.ts test/p9-comm-replay.test.ts test/p10-observability-audit.test.ts test/p10-ops-incident.test.ts test/p11-validation.test.ts
+      - name: Example manifest verification
         run: node dist/cli.js verify -m examples/pincullis.yaml
-      - run: npm run redteam
-      - run: node dist/cli.js platform
-      - name: Windows official filesystem live-test limitation
+      - name: Red-team suite (72 cases)
+        run: npm run redteam
+      - name: Platform capabilities report
+        run: node dist/cli.js platform
+      - name: Platform-specific skip notes
         if: runner.os == 'Windows'
         shell: pwsh
-        run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests may remain gated by Pincullis''s no-shell npx launch boundary"'
-
-  p8:
-    name: P8 (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [20, 22, 24]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "${{ matrix.node }}"
-          cache: npm
-      - run: npm ci --engine-strict
-      - run: npm run lint
-      - run: npm run build
-      - run: npm test
-      - name: P8 dedicated tests (PASS/FAIL)
-        run: npx vitest run test/p8.test.ts test/p8-integration.test.ts
-      - name: P7 verification under P8 job (PASS/FAIL)
-        run: node dist/cli.js verify -m examples/pincullis.yaml
-      - run: npm run redteam
-      - run: node dist/cli.js platform
-      - name: Windows official filesystem live-test limitation
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests may remain gated by Pincullis''s no-shell npx launch boundary"'
+        run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests remain gated by Pincullis''s no-shell npx launch boundary; Linux-only bwrap test is skipped on Windows."'

@@ -62,3 +62,7 @@ When `manifest.p9` is configured (`mode !== "off"`), `proxy.ts` layers `P9Gatewa
 ## P10 security operations & observability
 
 When `manifest.p10` is configured (`mode: "active"`), `proxy.ts` starts `P10OperationsRuntime` to record sanitized, HMAC-chained security events, detect incidents with deduplicated alerts, and optionally serve secret-free `/healthz`/`/readyz` probes (requiring Bearer auth on non-loopback binds). Observability is strictly separated from authorization and never weakens P1–P9 enforcement. See [P10_ARCHITECTURE.md](P10_ARCHITECTURE.md).
+
+## P11 validation & hardening
+
+P11 adds cross-phase adversarial validation (`test/p11-validation.test.ts`), normalizes `denyPaths` in `src/p9/policy.ts`, serializes concurrent P9 gateway audit appends with `withP9FileLock`, parses persisted P9 state/watermarks with `safeJsonParse`, and isolates P10 observability faults on denial paths in `src/proxy.ts`. CI runs a unified 9-job matrix across Ubuntu, macOS, and Windows on Node 20, 22, and 24. See [P11_RELEASE_READINESS.md](P11_RELEASE_READINESS.md).

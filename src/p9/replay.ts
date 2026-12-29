@@ -9,6 +9,7 @@ import {
   hmacSha256Hex,
   isValidAuditKey,
   safeEqualHex,
+  safeJsonParse,
   sha256Hex,
 } from "./types.js";
 
@@ -122,8 +123,8 @@ export class SharedFsReplayBackend implements DistributedReplayBackend {
     let wrapper: { payload?: unknown; mac?: unknown };
     let cp: ReplayCheckpointPayload;
     try {
-      wrapper = JSON.parse(readFileSync(this.stateFile, "utf8"));
-      cp = JSON.parse(readFileSync(this.checkpointFile, "utf8"));
+      wrapper = safeJsonParse(readFileSync(this.stateFile, "utf8")) as { payload?: unknown; mac?: unknown };
+      cp = safeJsonParse(readFileSync(this.checkpointFile, "utf8")) as ReplayCheckpointPayload;
     } catch {
       throw new Error("p9.replay.state-corrupt: replay state or checkpoint JSON is corrupt");
     }
@@ -333,7 +334,7 @@ export class HttpCoordinatorReplayBackend implements DistributedReplayBackend {
     if (!existsSync(this.watermarkFile)) return;
     let wm: { epoch?: unknown; sequence?: unknown; mac?: unknown };
     try {
-      wm = JSON.parse(readFileSync(this.watermarkFile, "utf8"));
+      wm = safeJsonParse(readFileSync(this.watermarkFile, "utf8")) as { epoch?: unknown; sequence?: unknown; mac?: unknown };
     } catch {
       throw new Error("P9 replay watermark file is corrupt");
     }

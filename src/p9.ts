@@ -9,6 +9,7 @@ import {
   evaluatePartition,
   signHeartbeatRequest,
   signRegisterRequest,
+  withP9FileLock,
 } from "./p9/coordination.js";
 import { ThreatIntelEngine, type VerifiedThreatIndicator } from "./p9/intel.js";
 import { DistributedPolicyStore, type SignedPolicyBundle } from "./p9/policy.js";
@@ -24,6 +25,7 @@ import {
   hmacSha256Hex,
   isValidAuditKey,
   safeEqualHex,
+  safeJsonParse,
   type P9Config,
 } from "./p9/types.js";
 
@@ -185,14 +187,14 @@ export class P9GatewayRuntime {
     }
   }
 
-  private verifyAuditLog(): { seq: number; lastHash: string } {
+  private verifyAuditLogLocked(): { seq: number; lastHash: string } {
     const text = existsSync(this.auditFile) ? readFileSync(this.auditFile, "utf8") : "";
     const lines = text.trim() ? text.trim().split(/\r?\n/) : [];
     let prev = P9_AUDIT_GENESIS;
     for (let i = 0; i < lines.length; i++) {
       let r: { seq: number; prev: string; hash: string; timestamp: string; gatewayId: string; tool: string; decision: string; rule: string; reason: string };
       try {
-        r = JSON.parse(lines[i]);
+        r = safeJsonParse(lines[i]) as typeof r;
       } catch {
         throw new Error(`P9 audit record ${i + 1} is not valid JSON`);
       }
@@ -215,7 +217,7 @@ export class P9GatewayRuntime {
       prev = r.hash;
     }
     if (existsSync(this.auditCheckpointFile)) {
-      const cp = JSON.parse(readFileSync(this.auditCheckpointFile, "utf8")) as { seq?: unknown; hash?: unknown; mac?: unknown };
+      const cp = safeJsonParse(readFileSync(this.auditCheckpointFile, "utf8")) as { seq?: unknown; hash?: unknown; mac?: unknown };
       if (
         !Number.isSafeInteger(cp.seq) ||
         typeof cp.hash !== "string" ||
@@ -233,31 +235,37 @@ export class P9GatewayRuntime {
     return { seq: lines.length, lastHash: prev };
   }
 
+  private verifyAuditLog(): { seq: number; lastHash: string } {
+    return withP9FileLock(`${this.auditFile}.lock`, 5_000, () => this.verifyAuditLogLocked());
+  }
+
   private appendAudit(tool: string, decision: "allow" | "block", rule: string, reason: string): void {
-    const st = this.verifyAuditLog();
-    const rec = {
-      timestamp: new Date().toISOString(),
-      seq: st.seq + 1,
-      gatewayId: this.config.gateway_id,
-      tool,
-      decision,
-      rule,
-      reason,
-      prev: st.lastHash,
-    };
-    const payload = JSON.stringify({
-      timestamp: rec.timestamp,
-      seq: rec.seq,
-      gatewayId: rec.gatewayId,
-      tool: rec.tool,
-      decision: rec.decision,
-      rule: rec.rule,
-      reason: rec.reason,
+    withP9FileLock(`${this.auditFile}.lock`, 5_000, () => {
+      const st = this.verifyAuditLogLocked();
+      const rec = {
+        timestamp: new Date().toISOString(),
+        seq: st.seq + 1,
+        gatewayId: this.config.gateway_id,
+        tool,
+        decision,
+        rule,
+        reason,
+        prev: st.lastHash,
+      };
+      const payload = JSON.stringify({
+        timestamp: rec.timestamp,
+        seq: rec.seq,
+        gatewayId: rec.gatewayId,
+        tool: rec.tool,
+        decision: rec.decision,
+        rule: rec.rule,
+        reason: rec.reason,
+      });
+      const hash = hmacSha256Hex(this.auditKey, `${rec.prev}:${payload}`);
+      safeAppendAuditNoFollow(this.auditFile, JSON.stringify({ ...rec, hash }) + "\n");
+      const cp = JSON.stringify({ seq: rec.seq, hash, mac: hmacSha256Hex(this.auditKey, `${rec.seq}:${hash}`) }) + "\n";
+      safeAtomicWriteNoFollow(this.auditCheckpointFile, cp, 0o600, { rejectHardlinks: true });
     });
-    const hash = hmacSha256Hex(this.auditKey, `${rec.prev}:${payload}`);
-    safeAppendAuditNoFollow(this.auditFile, JSON.stringify({ ...rec, hash }) + "\n");
-    const cp = JSON.stringify({ seq: rec.seq, hash, mac: hmacSha256Hex(this.auditKey, `${rec.seq}:${hash}`) }) + "\n";
-    safeAtomicWriteNoFollow(this.auditCheckpointFile, cp, 0o600, { rejectHardlinks: true });
   }
 
   private async renewSessionWithCoordinator(now = Date.now()): Promise<void> {
