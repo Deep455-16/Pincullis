@@ -34,6 +34,16 @@ import {
   type ThreatDetectionSummary,
 } from "./protection-gate.js";
 import { defaultTransportRegistry, TransportRegistry } from "./transports.js";
+import { ToolIntegrityStore, type ToolComparisonReport, type ToolPinRecord } from "./tool-integrity.js";
+import { inspectMcpServerSecurity, type ServerSecurityInspection } from "./security-inspector.js";
+import {
+  checkVersionCompatibility,
+  executeSkillIntent,
+  PincullisSkillManager,
+  type SkillCommandResult,
+  type SkillStatusReport,
+  type VersionCompatibilityReport,
+} from "./skill-manager.js";
 import {
   activateProtectionInputSchema,
   addCustomAgentInputSchema,
@@ -129,6 +139,8 @@ export class PincullisDesktopBackend {
   private readonly policyHistory: PolicyHistoryStore;
   private readonly gateway: GatewaySupervisor;
   private readonly registry: CentralMcpRegistry;
+  private readonly toolIntegrity: ToolIntegrityStore;
+  private readonly skillManager: PincullisSkillManager;
   readonly approvals: ApprovalBroker;
   private readonly secretVault: SecretVaultStore;
   private readonly siem = new SiemExporter();
@@ -149,6 +161,8 @@ export class PincullisDesktopBackend {
     this.policyHistory = new PolicyHistoryStore(this.stateDir);
     this.gateway = new GatewaySupervisor({ stateDir: this.stateDir });
     this.registry = new CentralMcpRegistry({ stateDir: this.stateDir, cliPath: this.cliPath, cwd: this.cwd });
+    this.toolIntegrity = new ToolIntegrityStore(this.stateDir);
+    this.skillManager = new PincullisSkillManager({ home: this.home });
     this.approvals = new ApprovalBroker({ stateDir: this.stateDir });
     this.secretVault = new SecretVaultStore(this.stateDir);
     this.state = this.stateStore.load();
@@ -1122,6 +1136,135 @@ export class PincullisDesktopBackend {
     });
   }
 
+  private async resolveServerById(serverId?: string): Promise<McpServerRecord> {
+    if (this.lastServers.length === 0) await this.discoverAgents();
+    const target = serverId
+      ? this.lastServers.find((s) => s.id === serverId || s.name === serverId)
+      : this.lastServers[0];
+    if (!target) {
+      throw new DesktopBackendError("NOT_FOUND", "server.not-found", serverId ? `MCP server "${serverId}" not found` : "No MCP servers discovered");
+    }
+    return target;
+  }
+
+  async inspectServerSecurity(rawInput: unknown = {}): Promise<ServerSecurityInspection> {
+    const schema = z.strictObject({ serverId: z.string().min(1).max(512).optional() }).default({});
+    const input = parseOrThrow(schema, rawInput ?? {}, "inspector.invalid");
+    const server = await this.resolveServerById(input.serverId);
+    const pinReport = this.toolIntegrity.compareToolDefinitions(
+      {
+        serverId: server.id,
+        serverName: server.name,
+        transport: server.transport,
+        command: server.upstreamCommand ?? server.command,
+        args: server.upstreamArgs ?? server.args,
+        endpoint: server.endpoint,
+      },
+      server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+    );
+    return inspectMcpServerSecurity(server, pinReport);
+  }
+
+  async compareToolDefinitions(rawInput: unknown = {}): Promise<ToolComparisonReport> {
+    const schema = z.strictObject({ serverId: z.string().min(1).max(512).optional() }).default({});
+    const input = parseOrThrow(schema, rawInput ?? {}, "tool-integrity.compare.invalid");
+    const server = await this.resolveServerById(input.serverId);
+    return this.toolIntegrity.compareToolDefinitions(
+      {
+        serverId: server.id,
+        serverName: server.name,
+        transport: server.transport,
+        command: server.upstreamCommand ?? server.command,
+        args: server.upstreamArgs ?? server.args,
+        endpoint: server.endpoint,
+      },
+      server.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { required: t.requiredArgs, keys: t.inputSchemaKeys } })),
+    );
+  }
+
+  async approveToolDefinition(rawInput: unknown): Promise<ToolPinRecord> {
+    const schema = z.strictObject({
+      serverId: z.string().min(1).max(512),
+      toolName: z.string().min(1).max(256),
+      policyVersion: z.string().min(1).max(64).default("1"),
+      confirmed: z.boolean(),
+    });
+    const input = parseOrThrow(schema, rawInput, "tool-integrity.approve.invalid");
+    const server = await this.resolveServerById(input.serverId);
+    const tool = server.tools.find((t) => t.name === input.toolName);
+    if (!tool) {
+      throw new DesktopBackendError("NOT_FOUND", "tool-integrity.tool-not-found", `Tool "${input.toolName}" not found on server "${server.name}"`);
+    }
+    return this.toolIntegrity.approveToolDefinition({
+      identity: {
+        serverId: server.id,
+        serverName: server.name,
+        transport: server.transport,
+        command: server.upstreamCommand ?? server.command,
+        args: server.upstreamArgs ?? server.args,
+        endpoint: server.endpoint,
+      },
+      tool: { name: tool.name, description: tool.description, inputSchema: { required: tool.requiredArgs, keys: tool.inputSchemaKeys } },
+      policyVersion: input.policyVersion,
+      approvedBy: "desktop-user",
+      confirmed: input.confirmed,
+    });
+  }
+
+  listToolPins(rawInput: unknown = {}): { storeIntegrityOk: boolean; storeError?: string; pins: ToolPinRecord[] } {
+    const schema = z.strictObject({ serverId: z.string().min(1).max(512).optional() }).default({});
+    const input = parseOrThrow(schema, rawInput ?? {}, "tool-integrity.list.invalid");
+    return this.toolIntegrity.listToolPins(input.serverId);
+  }
+
+  getSkillStatus(): SkillStatusReport {
+    return this.skillManager.getStatus();
+  }
+
+  installSkill(rawInput: unknown): { results: Array<{ hostId: string; displayName: string; path: string; backupPath?: string; version: string }> } {
+    const schema = z.strictObject({
+      hostId: z.enum(["all", "antigravity", "cursor", "claude-desktop", "claude", "vscode"]).default("all"),
+      confirm: z.boolean(),
+    });
+    const input = parseOrThrow(schema, rawInput, "skill.install.invalid");
+    return this.skillManager.install(input.hostId, input.confirm);
+  }
+
+  removeSkill(rawInput: unknown): { results: Array<{ hostId: string; removed: boolean; path: string }> } {
+    const schema = z.strictObject({
+      hostId: z.enum(["all", "antigravity", "cursor", "claude-desktop", "claude", "vscode"]).default("all"),
+      confirm: z.boolean(),
+    });
+    const input = parseOrThrow(schema, rawInput, "skill.remove.invalid");
+    return this.skillManager.remove(input.hostId, input.confirm);
+  }
+
+  async runSkillCommand(rawInput: unknown): Promise<SkillCommandResult> {
+    const schema = z.strictObject({
+      command: z.string().min(1).max(512),
+      confirm: z.boolean().default(false),
+    });
+    const input = parseOrThrow(schema, rawInput, "skill.run.invalid");
+    return executeSkillIntent(this, input.command, { confirm: input.confirm });
+  }
+
+  checkVersionCompatibility(rawInput: unknown = {}): VersionCompatibilityReport {
+    const schema = z
+      .strictObject({
+        skillVersion: z.string().max(64).optional(),
+        minEngineVersion: z.string().max(64).optional(),
+        desktopVersion: z.string().max(64).optional(),
+      })
+      .default({});
+    const input = parseOrThrow(schema, rawInput ?? {}, "compat.check.invalid");
+    return checkVersionCompatibility({
+      engineVersion: PINCULLIS_VERSION,
+      desktopVersion: input.desktopVersion ?? PINCULLIS_VERSION,
+      skillVersion: input.skillVersion ?? this.skillManager.getStatus().packageVersion,
+      minEngineVersion: input.minEngineVersion,
+    });
+  }
+
   getSettings(): DesktopSettings {
     return { ...this.state.settings };
   }
@@ -1276,6 +1419,24 @@ export class PincullisDesktopBackend {
         return this.runRecoveryAction(params);
       case "getThreatDetectionSummary":
         return this.getThreatDetectionSummary();
+      case "inspectServerSecurity":
+        return this.inspectServerSecurity(params);
+      case "compareToolDefinitions":
+        return this.compareToolDefinitions(params);
+      case "approveToolDefinition":
+        return this.approveToolDefinition(params);
+      case "listToolPins":
+        return this.listToolPins(params);
+      case "getSkillStatus":
+        return this.getSkillStatus();
+      case "installSkill":
+        return this.installSkill(params);
+      case "removeSkill":
+        return this.removeSkill(params);
+      case "runSkillCommand":
+        return this.runSkillCommand(params);
+      case "checkVersionCompatibility":
+        return this.checkVersionCompatibility(params);
       default:
         throw new DesktopBackendError("METHOD_NOT_ALLOWED", "rpc.unknown-method", `unsupported management method "${method}"`);
     }

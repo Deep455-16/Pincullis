@@ -1,0 +1,59 @@
+{
+  "name": "pincullis",
+  "displayName": "Pincullis Security Skill",
+  "version": "0.1.0",
+  "minEngineVersion": "0.1.0",
+  "minDesktopVersion": "0.1.0",
+  "protocolVersion": "1.0.0",
+  "command": "/pincullis",
+  "description": "Independently installable conversational security interface for Pincullis MCP Security Gateway.",
+  "license": "MIT",
+  "authorizationModel": "shared-gateway-only",
+  "supportedHosts": [
+    {
+      "id": "antigravity",
+      "displayName": "Google Antigravity",
+      "skillSubpath": ".gemini/config/skills/pincullis",
+      "platforms": ["darwin", "win32", "linux"]
+    },
+    {
+      "id": "cursor",
+      "displayName": "Cursor",
+      "skillSubpath": ".cursor/skills/pincullis",
+      "platforms": ["darwin", "win32", "linux"]
+    },
+    {
+      "id": "claude-desktop",
+      "displayName": "Claude Desktop / Claude Code",
+      "skillSubpath": ".claude/skills/pincullis",
+      "platforms": ["darwin", "win32", "linux"]
+    },
+    {
+      "id": "vscode",
+      "displayName": "Visual Studio Code",
+      "skillSubpath": ".vscode/skills/pincullis",
+      "platforms": ["darwin", "win32", "linux"]
+    }
+  ],
+  "capabilities": [
+    "status",
+    "discover-ides",
+    "list-servers",
+    "inspect-server",
+    "verify-protection",
+    "check-drift",
+    "list-approvals",
+    "list-events",
+    "diagnostics",
+    "list-tool-pins",
+    "guided-protect-preview"
+  ],
+  "requiresConfirmationFor": [
+    "activate-protection",
+    "sync-configuration",
+    "approve-tool-definition",
+    "save-policy",
+    "emergency-shutdown",
+    "uninstall-skill"
+  ]
+}

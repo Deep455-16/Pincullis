@@ -729,6 +729,15 @@ export const ALLOWED_DESKTOP_METHODS = [
   "runDiagnostics",
   "runRecoveryAction",
   "getThreatDetectionSummary",
+  "inspectServerSecurity",
+  "compareToolDefinitions",
+  "approveToolDefinition",
+  "listToolPins",
+  "getSkillStatus",
+  "installSkill",
+  "removeSkill",
+  "runSkillCommand",
+  "checkVersionCompatibility",
 ] as const;
 
 export type DesktopRpcMethod = (typeof ALLOWED_DESKTOP_METHODS)[number];

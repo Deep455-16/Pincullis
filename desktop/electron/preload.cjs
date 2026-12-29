@@ -54,6 +54,15 @@ const ALLOWED_METHODS = new Set([
   "runDiagnostics",
   "runRecoveryAction",
   "getThreatDetectionSummary",
+  "inspectServerSecurity",
+  "compareToolDefinitions",
+  "approveToolDefinition",
+  "listToolPins",
+  "getSkillStatus",
+  "installSkill",
+  "removeSkill",
+  "runSkillCommand",
+  "checkVersionCompatibility",
 ]);
 
 contextBridge.exposeInMainWorld("pincullisApi", {

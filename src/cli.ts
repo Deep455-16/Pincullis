@@ -31,7 +31,15 @@ import {
   verifyAllSecurityAudits,
   type P10Severity,
 } from "./p10.js";
-import { LegacySseMcpGateway, PincullisDesktopBackend, PincullisDesktopServer, RemoteMcpSecurityGate, StreamableHttpMcpGateway } from "./p12.js";
+import {
+  LegacySseMcpGateway,
+  PincullisDesktopBackend,
+  PincullisDesktopServer,
+  PincullisSkillManager,
+  RemoteMcpSecurityGate,
+  StreamableHttpMcpGateway,
+  executeSkillIntent,
+} from "./p12.js";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -565,6 +573,58 @@ program
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
     });
+  });
+
+const skillCmd = program.command("skill").description("manage and run the /pincullis conversational skill edition");
+skillCmd
+  .command("status")
+  .description("check /pincullis skill installation and version compatibility")
+  .option("--home <dir>", "override home directory")
+  .option("--json", "output JSON")
+  .action((opts: { home?: string; json?: boolean }) => {
+    const mgr = new PincullisSkillManager({ home: opts.home });
+    const status = mgr.getStatus();
+    console.log(opts.json ? JSON.stringify(status, null, 2) : `Pincullis Skill v${status.packageVersion}: ${status.installedCount}/${status.hosts.length} host(s) installed (compatible=${status.compatibility.compatible})`);
+  });
+skillCmd
+  .command("install")
+  .description("install the /pincullis skill into supported IDE/agent skill directories")
+  .option("--host <id>", "target host (all|antigravity|cursor|claude-desktop|vscode)", "all")
+  .option("--home <dir>", "override home directory")
+  .option("--confirm", "explicitly confirm writing skill files", false)
+  .option("--json", "output JSON")
+  .action((opts: { host: string; home?: string; confirm: boolean; json?: boolean }) => {
+    const mgr = new PincullisSkillManager({ home: opts.home });
+    const res = mgr.install(opts.host, opts.confirm);
+    console.log(opts.json ? JSON.stringify(res, null, 2) : res.results.map((r) => `Installed for ${r.displayName}: ${r.path}`).join("\n"));
+  });
+skillCmd
+  .command("remove")
+  .description("remove the /pincullis skill from supported IDE/agent skill directories")
+  .option("--host <id>", "target host (all|antigravity|cursor|claude-desktop|vscode)", "all")
+  .option("--home <dir>", "override home directory")
+  .option("--confirm", "explicitly confirm removing skill files", false)
+  .option("--json", "output JSON")
+  .action((opts: { host: string; home?: string; confirm: boolean; json?: boolean }) => {
+    const mgr = new PincullisSkillManager({ home: opts.home });
+    const res = mgr.remove(opts.host, opts.confirm);
+    console.log(opts.json ? JSON.stringify(res, null, 2) : res.results.map((r) => `${r.hostId}: ${r.removed ? "removed" : "not installed"}`).join("\n"));
+  });
+skillCmd
+  .command("run <intent>")
+  .description("execute a conversational /pincullis command through the shared Pincullis backend")
+  .option("--state-dir <dir>", "desktop state directory")
+  .option("--confirm", "explicitly confirm mutating action", false)
+  .option("--json", "output JSON")
+  .action(async (intent: string, opts: { stateDir?: string; confirm: boolean; json?: boolean }) => {
+    const backend = new PincullisDesktopBackend({ stateDir: opts.stateDir });
+    try {
+      const res = await executeSkillIntent(backend, intent, { confirm: opts.confirm });
+      console.log(opts.json ? JSON.stringify(res, null, 2) : res.summary);
+      process.exitCode = res.ok ? 0 : 1;
+    } finally {
+      await backend.shutdown();
+    }
   });
 
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));

@@ -6,9 +6,13 @@ Pincullis is a fail-closed gate between AI agents and MCP servers. It pins every
 
 Approval does not last: a tool can change after you approve it (a rug pull). Tools can reach more than they need: SSH keys, `.env` files, any host. A scanner that only reports does not stop the call.
 
-## Download Pincullis Desktop (Zero-Terminal Installers)
+## Download Pincullis — Three Editions (Zero-Terminal Setup)
 
-Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop application bundles the production Pincullis engine and runs its embedded CLI/gateway automatically.
+Choose the edition that fits your workflow. **All editions share one authoritative Pincullis security engine and fail-closed gateway.**
+
+### 1. Desktop Edition (Zero-Terminal Standalone Installers)
+
+Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop app includes the **Complete Edition** experience (14-section Enterprise Control Center + bundled production engine + embedded `/pincullis` skill package).
 
 | Platform | Architecture | Format | Download | Status |
 |---|---|---|---|---|
@@ -21,10 +25,117 @@ Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Py
 | **Linux** | `x64` | `.deb` Package | [pincullis-desktop_0.1.0_amd64.deb](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-desktop_0.1.0_amd64.deb) | Build & apt install/`xvfb-run` smoke/uninstall tested (unsigned) |
 | **Linux** | `x64` | `.AppImage` | [Pincullis-Desktop-0.1.0-x86_64.AppImage](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x86_64.AppImage) | Built & SHA-256 verified (unsigned) |
 
+### 2. Skill Edition (`/pincullis` Conversational Interface)
+
+Independently installable skill package for Google Antigravity, Cursor, Claude Desktop/Code, and VS Code. Requires Pincullis CLI/Engine or Desktop backend for live enforcement. See [docs/SKILL_INSTALLATION.md](docs/SKILL_INSTALLATION.md).
+
+| Edition | Format | Download | Status |
+|---|---|---|---|
+| **Skill Edition** | `.tar.gz` Archive | [pincullis-skill-0.1.0.tar.gz](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-skill-0.1.0.tar.gz) | Packaged & SHA-256 verified |
+| **Skill Edition** | `.zip` Archive | [pincullis-skill-0.1.0.zip](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-skill-0.1.0.zip) | Packaged & SHA-256 verified |
+
+### 3. Complete Edition (Desktop + Skill + Gateway)
+
+Install the **Desktop Edition** installer above, open **Skills & Agent Commands**, and click **Install /pincullis for All IDEs** — one shared engine, desktop control center, and conversational `/pincullis` interface with automatic version-compatibility verification.
+
 - **Release page:** [v0.1.0 Pre-Release](https://github.com/Deep455-16/Pincullis/releases/tag/v0.1.0)
 - **Integrity checksums:** [SHA256SUMS.txt](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/SHA256SUMS.txt)
 
 > **Signing notice:** `v0.1.0` pre-release installers are currently **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added. See [docs/DESKTOP_INSTALLATION.md](docs/DESKTOP_INSTALLATION.md) for installation, uninstall, and signing details.
+
+## Visual Architecture Overview
+
+### 1. Overall Pincullis Platform Architecture
+
+```mermaid
+flowchart TB
+  subgraph Clients["AI Clients & IDEs"]
+    IDE["Antigravity / Cursor / Claude / VS Code"]
+    Skill["/pincullis Skill Edition"]
+  end
+  subgraph Control["Control Plane (Shared Backend)"]
+    UI["Pincullis Desktop (14-Section UI)"]
+    IPC["DesktopIpcDispatcher (Fail-Closed)"]
+    Backend["PincullisDesktopBackend"]
+  end
+  subgraph Engine["Authoritative Security Engine & Gateway"]
+    Gate["Protection Gate (7 States)"]
+    Pin["SHA-256 Tool Pinning & Inspector"]
+    Proxy["MCP Gateway (stdio / HTTP / SSE)"]
+    Policy["P1-P11 Policy, Sandbox, P7-P10 Audit"]
+  end
+  Upstream["Upstream MCP Servers"]
+
+  UI <-->|contextBridge| IPC
+  IPC <--> Backend
+  Skill -->|shared RPC / CLI| Backend
+  Backend --> Gate
+  Backend --> Pin
+  IDE -->|routed config| Proxy
+  Proxy --> Policy
+  Proxy --> Pin
+  Proxy -->|enforced| Upstream
+```
+
+### 2. Desktop, Skill & Shared Gateway Relationship
+
+```mermaid
+flowchart LR
+  Desktop["Pincullis Desktop"] --> Shared["Shared PincullisDesktopBackend"]
+  Skill["/pincullis Skill"] --> Shared
+  CLI["pincullis CLI"] --> Shared
+  Shared --> Engine["Single P1-P12 Security Engine"]
+  Engine --> Audit["HMAC Hash-Chain Audit & Pins"]
+```
+
+### 3. IDE Onboarding & Fail-Closed Protection Flow
+
+```mermaid
+flowchart LR
+  D["Discover IDE & MCP"] --> I["Inspect Risks"]
+  I --> P["Preview Diff & Backup"]
+  P --> A["Apply Gateway Routing"]
+  A --> V["Live Verify"]
+  V -->|Pass| OK["PROTECTED"]
+  V -->|Fail / Error| RB["Rollback / BLOCKED"]
+```
+
+### 4. Cryptographic Tool-Definition Pinning Lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  NEW --> APPROVED: Explicit User Approval (SHA-256)
+  APPROVED --> APPROVED: Hash & Identity Match
+  APPROVED --> MODIFIED: Schema / Desc / Identity Changed
+  MODIFIED --> REQUIRES_REAPPROVAL: Blocked Fail-Closed
+  REQUIRES_REAPPROVAL --> APPROVED: Diff Review + Reapprove
+  APPROVED --> REMOVED: Tool Removed Upstream
+```
+
+### 5. Attack Blocking & Audit Flow
+
+```mermaid
+sequenceDiagram
+  participant Agent as AI Agent
+  participant GW as Pincullis Gateway
+  participant Pin as Pin Store / Policy
+  participant Log as Audit Log (HMAC)
+  participant Up as MCP Server
+  Agent->>GW: tools/call (args)
+  GW->>Pin: Check tool hash, gate, deny/allow rules
+  alt Violation or Modified Tool
+    Pin-->>GW: BLOCK (rule citation)
+    GW->>Log: Append sanitized block event
+    GW-->>Agent: BLOCKED + rule + remediation
+  else Approved & Verified
+    Pin-->>GW: ALLOW
+    GW->>Up: Forward vetted call
+    Up-->>GW: Response
+    GW->>Log: Append sanitized allow event
+    GW-->>Agent: Return response
+  end
+```
 
 ## Quickstart (CLI / Developers, about 60 seconds, Node 20+)
 
@@ -32,14 +143,17 @@ Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Py
 npm ci && npm run build
 node dist/cli.js demo      # scripted story and results table, no setup
 node dist/cli.js desktop   # authenticated loopback-only Pincullis Desktop UI
+node dist/cli.js skill status --json
 ```
 
 ## Pincullis Desktop & Documentation (`docs/`)
 
-Pincullis Desktop is a cross-platform MCP security control center (macOS, Windows, and Linux) built directly on the authoritative P1–P11 security engine. It provides 8 views (Overview, AI Environments, MCP Servers, Security Policies, Gateway, Security Events, Audit & Evidence, Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals, transactional backup/rollback, and honest live protection verification.
+Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (macOS, Windows, and Linux) built directly on the authoritative P1–P12 security engine. It provides **14 navigation sections** (Overview, Workspace, IDEs & Agents, MCP Server Registry, Security Policies, Protection Gates, Gateway Operations, Approvals, Security Events, Audit & Evidence, Threat Detection, Diagnostics, Skills & Agent Commands, and 11-category Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, SHA-256 tool-definition pinning with field-level diffs, MCP security inspection, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals, transactional backup/rollback, and honest live protection verification.
 
 ### User & Operations Guides
 - [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
+- [Skill Edition Installation Guide (`/pincullis`)](docs/SKILL_INSTALLATION.md)
+- [Tool-Definition Pinning & Security Inspection](docs/TOOL_INTEGRITY.md)
 - [First-Run Guide](docs/FIRST_RUN_GUIDE.md)
 - [IDE Integration Guide](docs/IDE_INTEGRATION.md)
 - [MCP Configuration & Transport Compatibility](docs/MCP_CONFIGURATION.md)

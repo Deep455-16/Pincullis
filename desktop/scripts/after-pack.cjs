@@ -26,10 +26,20 @@ exports.default = async function afterPack(context) {
     filter: (src) => !src.endsWith(".package-lock.json"),
   });
 
+  // Ensure bundled /pincullis Skill Edition files exist inside Resources/engine/skill/.
+  const srcSkill = join(desktopRoot, "engine-bundle", "skill");
+  const destSkill = join(resourcesDir, "engine", "skill");
+  if (existsSync(srcSkill)) {
+    if (existsSync(destSkill)) rmSync(destSkill, { recursive: true, force: true });
+    cpSync(srcSkill, destSkill, { recursive: true, dereference: true });
+  }
+
   // Verify critical runtime packages exist inside the packed application bundle.
   const required = [
     join(resourcesDir, "engine", "dist", "p12.js"),
     join(resourcesDir, "engine", "dist", "cli.js"),
+    join(resourcesDir, "engine", "skill", "pincullis", "SKILL.md"),
+    join(resourcesDir, "engine", "skill", "pincullis", "manifest.json"),
     join(destNodeModules, "zod"),
     join(destNodeModules, "yaml"),
     join(destNodeModules, "commander"),
@@ -40,5 +50,5 @@ exports.default = async function afterPack(context) {
       throw new Error(`afterPack verification failed: missing ${p}`);
     }
   }
-  console.log(`  • afterPack       bundled production engine node_modules -> ${destNodeModules}`);
+  console.log(`  • afterPack       bundled production engine node_modules + skill -> ${join(resourcesDir, "engine")}`);
 };

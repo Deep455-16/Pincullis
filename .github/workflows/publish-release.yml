@@ -42,6 +42,9 @@ jobs:
       LINUX_RUN_ID: ${{ inputs.linux_run_id }}
       PRERELEASE: ${{ inputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+      - name: Build Skill Edition archives
+        run: PINCULLIS_SKILL_OUT_DIR=out node desktop/scripts/build-skill-package.mjs
       - name: Download verified multi-OS installer artifacts
         run: |
           set -euo pipefail
@@ -62,6 +65,7 @@ jobs:
           cp "raw/win/Pincullis Desktop 0.1.0.exe" "out/Pincullis-Desktop-0.1.0-x64-portable.exe"
           cp "raw/linux/pincullis-desktop_0.1.0_amd64.deb" "out/pincullis-desktop_0.1.0_amd64.deb"
           cp "raw/linux/Pincullis Desktop-0.1.0.AppImage" "out/Pincullis-Desktop-0.1.0-x86_64.AppImage"
+          rm -f out/pincullis-skill-*.SHA256SUMS.txt out/SHA256SUMS.txt
           (cd out && sha256sum * | sort -k2 > SHA256SUMS.txt)
           ls -lh out
           cat out/SHA256SUMS.txt
@@ -79,6 +83,7 @@ jobs:
           - **macOS (Intel `x64`)**: `Pincullis-Desktop-0.1.0-x64.dmg` / `Pincullis-Desktop-0.1.0-x64-mac.zip` (built & SHA-256 verified)
           - **Windows (`x64`)**: `Pincullis-Desktop-Setup-0.1.0-x64.exe` (NSIS installer; build + silent install/shortcut/smoke/uninstall tested) / `Pincullis-Desktop-0.1.0-x64-portable.exe` (portable; smoke tested)
           - **Linux (`x64`)**: `pincullis-desktop_0.1.0_amd64.deb` (build + apt install/`xvfb-run` smoke/uninstall tested) / `Pincullis-Desktop-0.1.0-x86_64.AppImage` (built & SHA-256 verified)
+          - **Skill Edition (`/pincullis`)**: `pincullis-skill-0.1.0.tar.gz` / `pincullis-skill-0.1.0.zip` (standalone conversational skill package for Antigravity, Cursor, Claude Desktop/Code, and VS Code)
           - **Checksums**: `SHA256SUMS.txt`
 
           ### Signing & Notarization Notice

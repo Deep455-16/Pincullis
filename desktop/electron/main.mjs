@@ -420,7 +420,7 @@ async function runSmokeTest() {
     report.cliSelfTest = cliRes;
     report.cliSelfTestOk = Boolean(cliRes.ok);
 
-    // Load hidden real BrowserWindow and audit IPC + all 12 nav sections via contextBridge.
+    // Load hidden real BrowserWindow and audit IPC + all 14 nav sections + continuous typing DOM regression.
     await createWindow({ hidden: true });
     report.uiLoaded = true;
     mainWindow.webContents.on("console-message", (_event, level, message) => {
@@ -432,6 +432,7 @@ async function runSmokeTest() {
         const api = window.pincullisApi;
         const hasBridge = typeof api === "object" && typeof api.invoke === "function" && typeof api.getStatus === "function" && typeof api.reinitialize === "function";
         const results = {};
+        const typingTest = { serversSearch: null, eventsSearch: null };
         if (hasBridge) {
           const calls = [
             ["status", () => api.getStatus()],
@@ -449,6 +450,10 @@ async function runSmokeTest() {
             ["evaluateProtectionGates", () => api.invoke("evaluateProtectionGates")],
             ["runDiagnostics", () => api.invoke("runDiagnostics")],
             ["getThreatDetectionSummary", () => api.invoke("getThreatDetectionSummary")],
+            ["listToolPins", () => api.invoke("listToolPins", {})],
+            ["getSkillStatus", () => api.invoke("getSkillStatus")],
+            ["runSkillCommand", () => api.invoke("runSkillCommand", { command: "status" })],
+            ["checkVersionCompatibility", () => api.invoke("checkVersionCompatibility", {})],
           ];
           for (const [name, fn] of calls) {
             try {
@@ -462,8 +467,42 @@ async function runSmokeTest() {
           const navBtns = [...document.querySelectorAll("#nav [data-view]")];
           for (const btn of navBtns) {
             btn.click();
-            await new Promise((r) => setTimeout(r, 60));
+            await new Promise((r) => setTimeout(r, 70));
           }
+          // Real continuous-typing + paste + select-all DOM regression test helper.
+          async function testContinuousInput(viewId, inputId, sampleText) {
+            const tab = document.querySelector('#nav [data-view="' + viewId + '"]');
+            if (!tab) return { ok: false, error: "tab not found: " + viewId };
+            tab.click();
+            let el = null;
+            for (let i = 0; i < 30; i++) {
+              el = document.getElementById(inputId);
+              if (el) break;
+              await new Promise((r) => setTimeout(r, 50));
+            }
+            if (!el) return { ok: false, error: "input not found: " + inputId + " (activeTitle=" + (document.getElementById("view-title")?.textContent ?? "") + ")" };
+            // Wait briefly for initial table fetch to settle before typing.
+            await new Promise((r) => setTimeout(r, 150));
+            el.focus();
+            el.value = "";
+            for (const ch of sampleText) {
+              el.value += ch;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            await new Promise((r) => setTimeout(r, 300));
+            const sameNode = document.getElementById(inputId) === el;
+            const keptFocus = document.activeElement === el;
+            const keptValue = el.value === sampleText;
+            // Test select-all + paste replacement
+            el.select();
+            el.value = "pasted-mcp-query";
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 300));
+            const pasteOk = document.getElementById(inputId) === el && el.value === "pasted-mcp-query";
+            return { ok: sameNode && keptFocus && keptValue && pasteOk, sameNode, keptFocus, keptValue, pasteOk, value: el.value };
+          }
+          typingTest.serversSearch = await testContinuousInput("servers", "srv-search", "filesystem-server");
+          typingTest.eventsSearch = await testContinuousInput("events", "ev-q", "blocked-read");
         }
         return {
           hasBridge,
@@ -471,6 +510,7 @@ async function runSmokeTest() {
           title: document.title,
           navCount: document.querySelectorAll("#nav [data-view]").length,
           results,
+          typingTest,
           bodyText: document.body.innerText.slice(0, 4000),
         };
       })()`,
@@ -482,14 +522,19 @@ async function runSmokeTest() {
     report.uiTitle = probe?.title ?? "";
     report.navSectionCount = Number(probe?.navCount ?? 0);
     report.rendererIpcAudit = probe?.results ?? {};
+    report.typingTest = probe?.typingTest ?? {};
 
     const ipcFailed = Object.entries(report.rendererIpcAudit).filter(([, v]) => !v?.ok);
+    const typingFailed = !report.typingTest?.serversSearch?.ok || !report.typingTest?.eventsSearch?.ok;
     const hasNullDispatch =
       /Cannot read properties of null.*dispatch/i.test(String(probe?.bodyText ?? "")) ||
       rendererConsoleErrors.some((m) => /Cannot read properties of null.*dispatch/i.test(m));
 
     if (ipcFailed.length > 0) {
       report.errors.push(`Renderer IPC audit failures: ${ipcFailed.map(([k, v]) => `${k}=${v?.error}`).join("; ")}`);
+    }
+    if (typingFailed) {
+      report.errors.push(`Continuous typing test failed: ${JSON.stringify(report.typingTest)}`);
     }
     if (hasNullDispatch) {
       report.errors.push("Detected null dispatch error in renderer output or console");
@@ -505,8 +550,9 @@ async function runSmokeTest() {
       report.uiLoaded &&
       report.preloadBridgeReady &&
       report.uiRootRendered &&
-      report.navSectionCount === 12 &&
+      report.navSectionCount === 14 &&
       ipcFailed.length === 0 &&
+      !typingFailed &&
       !hasNullDispatch &&
       rendererConsoleErrors.length === 0 &&
       report.errors.length === 0;

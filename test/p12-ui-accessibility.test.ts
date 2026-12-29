@@ -18,11 +18,13 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA Accessibility", () => {
-  it("provides skip-link, landmarks, lifecycle overlay, appbar, 12 nav sections, and keyboard navigation", () => {
+  it("provides skip-link, landmarks, lifecycle overlay, appbar, 14 nav sections, 11 settings categories, and keyboard navigation", () => {
     const html = readFileSync(resolve(process.cwd(), "desktop/ui/index.html"), "utf8");
     expect(html).toContain('class="skip-link"');
     expect(html).toContain('id="lifecycle-overlay"');
     expect(html).toContain('id="appbar"');
+    expect(html).toContain('id="appbar-connect-btn"');
+    expect(html).toContain('id="appbar-add-mcp-btn"');
     expect(html).toContain('id="appbar-lockdown-btn"');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('role="dialog"');
@@ -34,9 +36,10 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
     expect(appSrc).toContain('e.key === "Escape"');
     expect(appSrc).toContain('e.key === "ArrowDown"');
     expect(appSrc).toContain("prefers-color-scheme: light");
-    // All 12 Control Center sections
+    // All 14 Control Center sections
     for (const label of [
       "Overview",
+      "Workspace",
       "IDEs & Agents",
       "MCP Server Registry",
       "Security Policies",
@@ -47,15 +50,21 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
       "Audit & Evidence",
       "Threat Detection",
       "Diagnostics",
+      "Skills & Agent Commands",
       "Settings",
     ]) {
       expect(appSrc).toContain(`label: "${label}"`);
     }
+    // 11 explained settings categories
+    for (let i = 1; i <= 11; i++) {
+      expect(appSrc).toContain(`<h2 class="card-title">${i}. `);
+    }
+    expect(appSrc).toContain("Explain this setting (8-point guide)");
     // Non-color indicators paired with status text
     expect(appSrc).toContain("✓");
     expect(appSrc).toContain("▲");
     expect(appSrc).toContain("✕");
-    expect(appSrc).toContain("Privacy Disclosure:");
+    expect(appSrc).toContain("Zero undisclosed telemetry.");
     expect(appSrc).toContain("Reinitialize Backend");
   });
 

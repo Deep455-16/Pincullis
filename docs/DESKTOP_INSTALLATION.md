@@ -6,7 +6,7 @@ End users installing a built desktop distribution follow:
 
 **Download → Install → Open → Use**
 
-No manual Node.js, npm, Electron, Git, Python, or terminal setup is required. The packaged application bundles a production-only Pincullis engine (`resources/engine/`) and runs its embedded CLI/gateway through Electron's runtime (`ELECTRON_RUN_AS_NODE=1`) without needing a global Node.js installation.
+No manual Node.js, npm, Electron, Git, Python, or terminal setup is required. The packaged application bundles a production-only Pincullis engine (`resources/engine/`), the `/pincullis` Skill Edition (`resources/engine/skill/pincullis/`), and runs its embedded CLI/gateway through Electron's runtime (`ELECTRON_RUN_AS_NODE=1`) without needing a global Node.js installation. For standalone Skill Edition installation without Desktop, see [SKILL_INSTALLATION.md](SKILL_INSTALLATION.md).
 
 ## Platform Installers
 

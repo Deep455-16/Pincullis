@@ -30,6 +30,10 @@ mkdirSync(bundleDir, { recursive: true });
 cpSync(rootDist, join(bundleDir, "dist"), { recursive: true });
 cpSync(rootPkg, join(bundleDir, "package.json"));
 cpSync(rootLock, join(bundleDir, "package-lock.json"));
+const skillSrc = resolve(repoRoot, "skill", "pincullis");
+if (existsSync(skillSrc)) {
+  cpSync(skillSrc, join(bundleDir, "skill", "pincullis"), { recursive: true });
+}
 
 // Install production-only dependencies into the staged engine bundle.
 const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
