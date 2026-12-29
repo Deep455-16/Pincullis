@@ -18,6 +18,8 @@
 | `src/redteam.ts` | Policy-only manifest red-team evaluator and 72-case (54 original + 18 P6) isolated adversarial suite distinguishing `PASS`/`FAIL`/`INCONCLUSIVE`/`NOT_SUPPORTED` |
 | `src/redteam-server.ts` | Controlled malicious stdio MCP server for isolated red-team protocol, sandbox, and TOCTOU tests |
 | `src/report.ts` | Consolidated security posture reporting (`json`, `markdown`, `html`, schema `1.1.0`), `migrateReportV1ToV1_1`, P6 hardening evidence, anti-masking invariants, and `O_NOFOLLOW` atomic writes |
+| `src/p8.ts` | P8 identity-aware authorization, trust floor enforcement, HMAC-chained audit log, and process-local replay guard |
+| `src/p9.ts`, `src/p9/` | P9 distributed MCP security: multi-gateway coordination, signed policy bundles, corroborated threat intelligence, mutual Ed25519 RPC, and distributed replay backends |
 | `src/attack/` | Misbehaving fixture server, sandbox, suite |
 
 ## One call
@@ -51,3 +53,7 @@
 6. Detections are appended to `pincullis.detections.jsonl` (hash chain, `O_NOFOLLOW` append). A write failure, engine fault or a tampered log at startup denies the call / refuses to start.
 
 Details, rule table and platform matrix: README.
+
+## P9 distributed MCP security
+
+When `manifest.p9` is configured (`mode !== "off"`), `proxy.ts` layers `P9GatewayRuntime` around P8 and the P1–P7 pipeline (additive deny-only + atomic distributed replay; zero silent fallback to P8 process-local state on backend outage). P8 audit logs are automatically scoped to `pincullis.p8.<gateway_id>.audit.jsonl` so distinct gateways can share a deployment directory while duplicate instances claiming the same `gateway_id` remain blocked. See [P9_ARCHITECTURE.md](P9_ARCHITECTURE.md).
