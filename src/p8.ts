@@ -79,6 +79,8 @@ export interface P8Decision {
   rule: string;
   reason: string;
   wouldDeny: boolean;
+  replayKey?: string;
+  replayExpiresAt?: number;
 }
 
 function processAlive(pid: number): boolean {
@@ -302,7 +304,20 @@ export class P8Authorizer {
     if (!allowed) return this.deny(identity, id.trust, "p8.trust.minimum", "P8 identity trust is below required minimum");
 
     if (consumeNonce) this.accepted.add(replayKey); // synchronous check/add prevents same-process concurrent duplicate invocations
-    return { allow: true, identity, trust: id.trust, rule: "p8.authorization.allow", reason: "P8 authorization allowed", wouldDeny: false };
+    return {
+      allow: true,
+      identity,
+      trust: id.trust,
+      rule: "p8.authorization.allow",
+      reason: "P8 authorization allowed",
+      wouldDeny: false,
+      replayKey,
+      replayExpiresAt: (timestamp + 300) * 1000,
+    };
+  }
+
+  markReplayConsumed(replayKey: string): void {
+    this.accepted.add(replayKey);
   }
 
   private deny(identity: string | undefined, trust: P8Trust | undefined, rule: string, reason: string): P8Decision {

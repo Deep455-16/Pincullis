@@ -333,3 +333,25 @@ when P8 is absent. See [P8_SPECIFICATION.md](P8_SPECIFICATION.md),
 [P8_IMPLEMENTATION.md](P8_IMPLEMENTATION.md).
 
 P8 audit authentication requires a deployment-protected key in `PINCULLIS_P8_AUDIT_KEY` (or the configured `audit_key_env`) and P8 control variables are not passed upstream. P8 is process-context and process-local replay based; native transport/session identity and distributed replay coordination require deployment integration and are not claimed here.
+
+## P9: distributed MCP security (local implementation complete)
+
+P9 is an optional, additive distributed security layer enabling multi-gateway
+coordination, signed distributed policy enforcement (`p9.policy/1`), corroborated
+shared threat intelligence (`p9.intel.event/1`), mutually-authenticated
+gateway-to-gateway RPC (`POST /p9/rpc`, Ed25519 + optional TLS 1.3/mTLS), and
+atomic distributed replay protection (`SharedFsReplayBackend` and
+`HttpCoordinatorReplayBackend` backed by `P9CoordinatorServer`).
+
+See [P9_SPECIFICATION.md](P9_SPECIFICATION.md),
+[P9_ARCHITECTURE.md](P9_ARCHITECTURE.md), and
+[P9_IMPLEMENTATION.md](P9_IMPLEMENTATION.md).
+
+**Status:** Implemented and locally verified on macOS on branch `phase/p9-distributed-security`
+(zero new dependencies). Coordinator durably persists HMAC-authenticated
+membership/revocation state, threat intelligence state, policy high-water marks,
+and replay state/checkpoints; non-loopback coordinator binds require TLS 1.3 + mTLS
+(`--tls-cert`, `--tls-key`, `--tls-ca`) or explicit `--trusted-tls-terminator`
+(plain HTTP is restricted to loopback development). Cross-platform Ubuntu/Linux and
+Windows Server 2025 CI validation (Node 20/22/24) is deferred until P10 and P11 are
+complete. Single-coordinator topology only (no Raft/multi-node consensus).

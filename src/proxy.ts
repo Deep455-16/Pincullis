@@ -15,6 +15,7 @@ import { createProcessObserver, descendantsOf } from "./platform.js";
 import { readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { P8Authorizer, p8ReservedEnvNames } from "./p8.js";
+import { P9GatewayRuntime, p9ReservedEnvNames } from "./p9.js";
 
 const message = (tool: string, b: Block) => `BLOCKED ${tool}: ${b.what} matches rule ${b.rule}. To allow: ${b.fix}.`;
 const relock = (p: Problem): Block => ({
@@ -31,9 +32,16 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
   const auditFile = join(manifest.dir, "pincullis.audit.jsonl");
   const audit = (tool: string, decision: "allow" | "block" | "observe", rule: string, reason: string) =>
     safeAppendAuditNoFollow(auditFile, JSON.stringify({ timestamp: new Date().toISOString(), server: serverName, tool, decision, rule, reason }) + "\n");
-  const p8AuditFile = join(manifest.dir, "pincullis.p8.audit.jsonl");
-  const p8Reserved = manifest.p8 ? p8ReservedEnvNames(manifest.p8) : new Set<string>(["PINCULLIS_IDENTITY", "PINCULLIS_AUTH_TOKEN", "PINCULLIS_P8_AUDIT_KEY"]);
+  const p9Active = Boolean(manifest.p9 && manifest.p9.mode !== "off");
+  const p8AuditFile = p9Active && manifest.p9
+    ? join(manifest.dir, `pincullis.p8.${manifest.p9.gateway_id}.audit.jsonl`)
+    : join(manifest.dir, "pincullis.p8.audit.jsonl");
+  const reservedEnvNames = new Set<string>([
+    ...(manifest.p8 ? p8ReservedEnvNames(manifest.p8) : ["PINCULLIS_IDENTITY", "PINCULLIS_AUTH_TOKEN", "PINCULLIS_P8_AUDIT_KEY"]),
+    ...p9ReservedEnvNames(manifest.p9),
+  ]);
   const p8 = manifest.p8 ? new P8Authorizer(manifest.p8, p8AuditFile) : undefined;
+  const p9 = p9Active && manifest.p9 ? new P9GatewayRuntime(manifest.p9, manifest.dir) : undefined;
   const refuse = (problems: Problem[]) => {
     for (const p of problems) audit(p.tool, "block", p.rule, p.message);
     throw new Error("Pincullis refused to start:\n" + problems.map((p) => `${message(p.tool, relock(p))}\n${p.message}`).join("\n"));
@@ -44,13 +52,17 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     if (shuttingDown) return;
     shuttingDown = true;
     p8?.close();
-    const closer = upstream ? upstream.close().catch(() => {}) : Promise.resolve();
-    void closer.finally(() => process.exit(code));
+    const p9Closer = p9 ? p9.close().catch(() => {}) : Promise.resolve();
+    const upstreamCloser = upstream ? upstream.close().catch(() => {}) : Promise.resolve();
+    void Promise.all([p9Closer, upstreamCloser]).finally(() => process.exit(code));
   };
 
   try {
     try { p8?.start(); } catch (e) {
       refuse([{ rule: "p8.audit-invalid", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
+    }
+    try { await p9?.start(); } catch (e) {
+      refuse([{ rule: "p9.startup-failed", tool: serverName, message: e instanceof Error ? e.message : String(e) }]);
     }
 
     const launch = launchProblem(lock, serverName, config, manifest.dir);
@@ -60,7 +72,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     const withheldSecrets = extractWithheldEnvSecrets(process.env, config.env_allow);
 
     try {
-      upstream = await connect(config, manifest.dir, { serverName, integrity, reservedEnvNames: p8Reserved });
+      upstream = await connect(config, manifest.dir, { serverName, integrity, reservedEnvNames });
     } catch (e) {
       if (e instanceof SandboxUnavailableError) {
         refuse([{ rule: e.rule, tool: serverName, message: e.message }]);
@@ -85,6 +97,12 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
           const decision = p8.authorize(tool.name, Date.now(), process.env, false);
           p8.audit(decision, tool.name);
           if (!decision.allow) bad.add(tool.name);
+        }
+      }
+      if (p9 && manifest.p9?.mode === "enforce") {
+        for (const tool of live) {
+          const d = p9.evaluateListTool(serverName, tool.name);
+          if (!d.allow) bad.add(tool.name);
         }
       }
       return { tools: live.filter((t) => !bad.has(t.name)) as (ToolDef & { inputSchema: { type: "object" } })[] };
@@ -147,7 +165,38 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     proxy.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name } = request.params;
       const callArgs = request.params.arguments ?? {};
-      if (p8 && manifest.p8?.mode !== "off") {
+      if (p9 && p8 && manifest.p8?.mode !== "off") {
+        let p8Decision;
+        try {
+          p8Decision = p8.authorize(name, Date.now(), process.env, false);
+        } catch (e) {
+          return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: P8 fail closed - ${e instanceof Error ? e.message : "audit failure"}` }] };
+        }
+        if (manifest.p8?.mode === "enforce" && !p8Decision.allow) {
+          try { p8.audit(p8Decision, name); } catch (e) {
+            return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: P8 fail closed - ${e instanceof Error ? e.message : "audit failure"}` }] };
+          }
+          audit(name, "block", p8Decision.rule, p8Decision.reason);
+          return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p8Decision.reason} matches rule ${p8Decision.rule}.` }] };
+        }
+        const p9Decision = await p9.evaluateCall({
+          server: serverName,
+          tool: name,
+          args: callArgs,
+          identity: p8Decision.identity,
+          trust: p8Decision.trust,
+          replayKey: p8Decision.replayKey,
+          replayExpiresAt: p8Decision.replayExpiresAt,
+        });
+        if (manifest.p9?.mode === "enforce" && !p9Decision.allow) {
+          audit(name, "block", p9Decision.rule, p9Decision.reason);
+          return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p9Decision.reason} matches rule ${p9Decision.rule}.` }] };
+        }
+        if (p8Decision.replayKey) p8.markReplayConsumed(p8Decision.replayKey);
+        try { p8.audit(p8Decision, name); } catch (e) {
+          return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: P8 fail closed - ${e instanceof Error ? e.message : "audit failure"}` }] };
+        }
+      } else if (p8 && manifest.p8?.mode !== "off") {
         let decision;
         try {
           decision = p8.authorize(name);
@@ -158,6 +207,12 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
         if (manifest.p8?.mode === "enforce" && !decision.allow) {
           audit(name, "block", decision.rule, decision.reason);
           return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${decision.reason} matches rule ${decision.rule}.` }] };
+        }
+      } else if (p9) {
+        const p9Decision = await p9.evaluateCall({ server: serverName, tool: name, args: callArgs });
+        if (manifest.p9?.mode === "enforce" && !p9Decision.allow) {
+          audit(name, "block", p9Decision.rule, p9Decision.reason);
+          return { isError: true, content: [{ type: "text" as const, text: `BLOCKED ${name}: ${p9Decision.reason} matches rule ${p9Decision.rule}.` }] };
         }
       }
       let blockedRule: string | undefined;
@@ -297,6 +352,7 @@ export async function serve(manifest: Manifest, serverName: string, observe?: (c
     await proxy.connect(new StdioServerTransport());
   } catch (e) {
     p8?.close();
+    await p9?.close().catch(() => {});
     if (upstream) await upstream.close().catch(() => {});
     throw e;
   }

@@ -24,6 +24,7 @@ import {
   type ReportFormat,
 } from "./report.js";
 import { formatScanReport, scan, scanExitCode } from "./scan.js";
+import { derivePublicKeyPem, generateGatewayKeyPair, P9CoordinatorServer } from "./p9.js";
 
 const program = new Command("pincullis").description("A fail-closed gate between AI agents and MCP servers").version("0.1.0");
 const command = (name: string, description: string) =>
@@ -283,6 +284,101 @@ program
       process.exitCode = 1;
     }
   });
+const p9Cmd = program.command("p9").description("distributed MCP security (P9) utilities");
+p9Cmd
+  .command("keygen")
+  .description("generate an Ed25519 gateway identity keypair")
+  .option("--json", "output JSON")
+  .action((opts: { json?: boolean }) => {
+    const kp = generateGatewayKeyPair();
+    if (opts.json) {
+      console.log(JSON.stringify(kp, null, 2));
+      return;
+    }
+    console.log(`fingerprint: ${kp.fingerprint}\n`);
+    console.log(kp.publicKeyPem);
+    console.log(kp.privateKeyPem);
+  });
+p9Cmd
+  .command("coordinator")
+  .description("run a P9 distributed coordination, policy, intel, and replay server")
+  .requiredOption("--state-dir <dir>", "persistent coordinator state directory")
+  .requiredOption("--gateway-id <id>", "coordinator gateway identity ID")
+  .option("--host <host>", "bind host (non-loopback requires TLS 1.3 + mTLS or --trusted-tls-terminator)", "127.0.0.1")
+  .option("--port <port>", "bind port", "8443")
+  .option("--tls-cert <file>", "server TLS certificate PEM file (TLS 1.3)")
+  .option("--tls-key <file>", "server TLS private key PEM file (TLS 1.3)")
+  .option("--tls-ca <file>", "CA bundle PEM file for mutual TLS client certificate verification")
+  .option("--trusted-tls-terminator", "explicitly allow plain HTTP behind a trusted external TLS terminator on non-loopback")
+  .action(async (opts: {
+    stateDir: string;
+    gatewayId: string;
+    host: string;
+    port: string;
+    tlsCert?: string;
+    tlsKey?: string;
+    tlsCa?: string;
+    trustedTlsTerminator?: boolean;
+  }) => {
+    const priv = process.env.PINCULLIS_P9_PRIVATE_KEY;
+    const auditKey = process.env.PINCULLIS_P9_AUDIT_KEY;
+    const replayKey = process.env.PINCULLIS_P9_REPLAY_KEY;
+    if (!priv || !auditKey || !replayKey) {
+      throw new Error("PINCULLIS_P9_PRIVATE_KEY, PINCULLIS_P9_AUDIT_KEY, and PINCULLIS_P9_REPLAY_KEY are required");
+    }
+    const port = Number(opts.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`invalid port: ${opts.port}`);
+    const hasAnyTls = Boolean(opts.tlsCert || opts.tlsKey || opts.tlsCa);
+    const tlsCfg = hasAnyTls
+      ? {
+          cert_file: opts.tlsCert,
+          key_file: opts.tlsKey,
+          ca_file: opts.tlsCa,
+          reject_unauthorized: true as const,
+        }
+      : undefined;
+    const server = new P9CoordinatorServer({
+      gatewayId: opts.gatewayId,
+      privateKeyPem: priv,
+      publicKeyPem: derivePublicKeyPem(priv),
+      auditKey,
+      replayHmacKey: replayKey,
+      stateDir: opts.stateDir,
+      tls: tlsCfg,
+      trustedTlsTerminator: Boolean(opts.trustedTlsTerminator),
+    });
+    const info = await server.start(port, opts.host);
+    process.stderr.write(`P9 coordinator ${opts.gatewayId} listening on ${info.url}\n`);
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        void server.close().finally(resolve);
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  });
+p9Cmd
+  .command("status")
+  .description("inspect P9 distributed security configuration in a manifest")
+  .option("-m, --manifest <file>", "manifest file", "pincullis.yaml")
+  .option("--json", "output JSON")
+  .action((opts: { manifest: string; json?: boolean }) => {
+    const m = loadManifest(opts.manifest);
+    const info = m.p9
+      ? {
+          enabled: m.p9.mode !== "off",
+          mode: m.p9.mode,
+          gatewayId: m.p9.gateway_id,
+          coordinatorUrl: m.p9.coordinator?.url ?? null,
+          replayBackend: m.p9.replay?.backend ?? null,
+          requireSignedPolicy: m.p9.policy.require_signed,
+          intelEnabled: m.p9.intel.enabled,
+          trustedAuthorities: m.p9.trusted_authorities.map((a) => a.gateway_id),
+        }
+      : { enabled: false, mode: "off" };
+    console.log(opts.json ? JSON.stringify(info, null, 2) : JSON.stringify(info));
+  });
+
 program.command("attack").description("run the attack suite").action(async () => console.log(formatTable(await runSuite())));
 program.command("demo").description("run the scripted demo").action(demo);
 

@@ -388,7 +388,7 @@ export function realPathOf(path: string): string {
   return dirname(path) === path ? path : join(realPathOf(dirname(path)), basename(path));
 }
 
-const PROTECTED_DIRS = new Set([".pincullis", ".pincullis-backups"]);
+const PROTECTED_DIRS = new Set([".pincullis", ".pincullis-backups", ".pincullis-p9"]);
 const CONTROL_FILES = ["pincullis.yaml", "pincullis.yml", "pincullis.manifest.draft.yaml", "pincullis.lock.json", "pincullis.lock.json.sig", "pincullis.audit.jsonl", "pincullis.detections.jsonl"];
 
 function isSameOrAncestor(ancestor: string, descendant: string): boolean {
@@ -400,6 +400,7 @@ function isSameOrAncestor(ancestor: string, descendant: string): boolean {
 function isProtectedFileName(name: string): boolean {
   const lower = name.toLowerCase();
   if (CONTROL_FILES.includes(lower) || lower.endsWith(".audit.jsonl")) return true;
+  if (lower.startsWith("pincullis.p8.") || lower.startsWith("pincullis.p9.")) return true;
   if (lower.endsWith(".pincullis.restored.json") || lower.includes(".pincullis-tmp-") || lower.includes(".pincullis-report-tmp-")) return true;
   if (/\.pincullis\.(bak|backup|orig)(\..+)?$/.test(lower)) return true;
   if (lower.includes(".pincullis-backup")) return true;
