@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     name: Validate (${{ matrix.os }}, Node ${{ matrix.node }})
@@ -13,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +35,7 @@ jobs:
       - name: Dedicated P8-P11 security verification
         run: npx vitest run test/p8.test.ts test/p8-integration.test.ts test/p9-coordination.test.ts test/p9-policy-intel.test.ts test/p9-comm-replay.test.ts test/p10-observability-audit.test.ts test/p10-ops-incident.test.ts test/p11-validation.test.ts
       - name: Dedicated P12 desktop backend, post-P12 capabilities & 30-case security matrix
-        run: npx vitest run test/p12-adapters.test.ts test/p12-mcp-transports.test.ts test/p12-policy-editor.test.ts test/p12-verify-monitor.test.ts test/p12-backend.test.ts test/p12-desktop-shell.test.ts test/p12-security-matrix.test.ts test/p12-central-registry.test.ts test/p12-remote-transports.test.ts test/p12-approvals.test.ts test/p12-semantic-enforcement.test.ts test/p12-platform-hardening.test.ts test/p12-bypass-mitigation.test.ts test/p12-updates-packaging.test.ts test/p12-siem-distributed.test.ts test/p12-ui-accessibility.test.ts
+        run: npx vitest run test/p12-adapters.test.ts test/p12-mcp-transports.test.ts test/p12-policy-editor.test.ts test/p12-verify-monitor.test.ts test/p12-backend.test.ts test/p12-desktop-shell.test.ts test/p12-security-matrix.test.ts test/p12-central-registry.test.ts test/p12-remote-transports.test.ts test/p12-approvals.test.ts test/p12-semantic-enforcement.test.ts test/p12-platform-hardening.test.ts test/p12-bypass-mitigation.test.ts test/p12-updates-packaging.test.ts test/p12-siem-distributed.test.ts test/p12-ui-accessibility.test.ts test/p12-installer-packaging.test.ts
       - name: Example manifest verification
         run: node dist/cli.js verify -m examples/pincullis.yaml
       - name: Red-team suite (72 cases)
@@ -42,3 +46,36 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: 'Write-Host "NOT SUPPORTED: native Windows live official-filesystem tests remain gated by Pincullis''s no-shell npx launch boundary; Linux-only bwrap test is skipped on Windows."'
+
+  validate-macos:
+    name: Validate (macos-latest, Node ${{ matrix.node }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "${{ matrix.node }}"
+          cache: npm
+      - run: npm ci --engine-strict
+      - run: npm run lint
+      - run: npm run build
+      - name: Desktop packaging & Electron security verification
+        run: npm run verify:desktop
+      - name: Complete test suite (P1-P12)
+        run: npm test
+      - name: Dedicated P8-P11 security verification
+        run: npx vitest run test/p8.test.ts test/p8-integration.test.ts test/p9-coordination.test.ts test/p9-policy-intel.test.ts test/p9-comm-replay.test.ts test/p10-observability-audit.test.ts test/p10-ops-incident.test.ts test/p11-validation.test.ts
+      - name: Dedicated P12 desktop backend, post-P12 capabilities & 30-case security matrix
+        run: npx vitest run test/p12-adapters.test.ts test/p12-mcp-transports.test.ts test/p12-policy-editor.test.ts test/p12-verify-monitor.test.ts test/p12-backend.test.ts test/p12-desktop-shell.test.ts test/p12-security-matrix.test.ts test/p12-central-registry.test.ts test/p12-remote-transports.test.ts test/p12-approvals.test.ts test/p12-semantic-enforcement.test.ts test/p12-platform-hardening.test.ts test/p12-bypass-mitigation.test.ts test/p12-updates-packaging.test.ts test/p12-siem-distributed.test.ts test/p12-ui-accessibility.test.ts test/p12-installer-packaging.test.ts
+      - name: Example manifest verification
+        run: node dist/cli.js verify -m examples/pincullis.yaml
+      - name: Red-team suite (72 cases)
+        run: npm run redteam
+      - name: Platform capabilities report
+        run: node dist/cli.js platform

@@ -18,6 +18,10 @@ on:
     types:
       - published
 
+concurrency:
+  group: desktop-installers-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-installers:
     name: Installer (${{ matrix.os }})

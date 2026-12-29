@@ -6,7 +6,27 @@ Pincullis is a fail-closed gate between AI agents and MCP servers. It pins every
 
 Approval does not last: a tool can change after you approve it (a rug pull). Tools can reach more than they need: SSH keys, `.env` files, any host. A scanner that only reports does not stop the call.
 
-## Quickstart (about 60 seconds, Node 20+, Linux or macOS)
+## Download Pincullis Desktop (Zero-Terminal Installers)
+
+Download, install, open, and use — **no manual Node.js, npm, Electron, Git, Python, or terminal setup required.** The packaged desktop application bundles the production Pincullis engine and runs its embedded CLI/gateway automatically.
+
+| Platform | Architecture | Format | Download | Status |
+|---|---|---|---|---|
+| **macOS** | Apple Silicon (`arm64`) | `.dmg` Installer | [Pincullis-Desktop-0.1.0-arm64.dmg](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-arm64.dmg) | Build & install/smoke/uninstall tested (unsigned) |
+| **macOS** | Apple Silicon (`arm64`) | `.zip` Archive | [Pincullis-Desktop-0.1.0-arm64-mac.zip](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-arm64-mac.zip) | Built & SHA-256 verified (unsigned) |
+| **macOS** | Intel (`x64`) | `.dmg` Installer | [Pincullis-Desktop-0.1.0-x64.dmg](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x64.dmg) | Built & SHA-256 verified (unsigned) |
+| **macOS** | Intel (`x64`) | `.zip` Archive | [Pincullis-Desktop-0.1.0-x64-mac.zip](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x64-mac.zip) | Built & SHA-256 verified (unsigned) |
+| **Windows** | `x64` | NSIS Setup `.exe` | [Pincullis-Desktop-Setup-0.1.0-x64.exe](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-Setup-0.1.0-x64.exe) | Build & silent install/shortcut/smoke/uninstall tested (unsigned) |
+| **Windows** | `x64` | Portable `.exe` | [Pincullis-Desktop-0.1.0-x64-portable.exe](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x64-portable.exe) | Build & restricted-PATH smoke tested (unsigned) |
+| **Linux** | `x64` | `.deb` Package | [pincullis-desktop_0.1.0_amd64.deb](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/pincullis-desktop_0.1.0_amd64.deb) | Build & apt install/`xvfb-run` smoke/uninstall tested (unsigned) |
+| **Linux** | `x64` | `.AppImage` | [Pincullis-Desktop-0.1.0-x86_64.AppImage](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/Pincullis-Desktop-0.1.0-x86_64.AppImage) | Built & SHA-256 verified (unsigned) |
+
+- **Release page:** [v0.1.0 Pre-Release](https://github.com/Deep455-16/Pincullis/releases/tag/v0.1.0)
+- **Integrity checksums:** [SHA256SUMS.txt](https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/SHA256SUMS.txt)
+
+> **Signing notice:** `v0.1.0` pre-release installers are currently **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added. See [docs/DESKTOP_INSTALLATION.md](docs/DESKTOP_INSTALLATION.md) for installation, uninstall, and signing details.
+
+## Quickstart (CLI / Developers, about 60 seconds, Node 20+)
 
 ```sh
 npm ci && npm run build
@@ -14,27 +34,35 @@ node dist/cli.js demo      # scripted story and results table, no setup
 node dist/cli.js desktop   # authenticated loopback-only Pincullis Desktop UI
 ```
 
-## Pincullis Desktop (P12)
+## Pincullis Desktop & Documentation (`docs/`)
 
-Pincullis Desktop is a cross-platform MCP security control center (macOS, Windows, and Linux) built directly on the authoritative P1–P11 security engine. It provides 8 views (Overview, AI Environments, MCP Servers, Security Policies, Gateway, Security Events, Audit & Evidence, Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, visual policy presets, transactional backup/rollback, and honest protection verification.
+Pincullis Desktop is a cross-platform MCP security control center (macOS, Windows, and Linux) built directly on the authoritative P1–P11 security engine. It provides 8 views (Overview, AI Environments, MCP Servers, Security Policies, Gateway, Security Events, Audit & Evidence, Settings), a 9-step First-Run Setup Wizard, built-in adapters for Google Antigravity, Cursor, Claude Desktop, VS Code, and Custom MCP Clients, centralized multi-IDE sync with conflict detection, visual policy presets, call-holding interactive approvals, transactional backup/rollback, and honest live protection verification.
 
+### User & Operations Guides
 - [Desktop Installation Guide](docs/DESKTOP_INSTALLATION.md)
 - [First-Run Guide](docs/FIRST_RUN_GUIDE.md)
 - [IDE Integration Guide](docs/IDE_INTEGRATION.md)
 - [MCP Configuration & Transport Compatibility](docs/MCP_CONFIGURATION.md)
-- [Visual Security Policies](docs/SECURITY_POLICIES.md)
-- [Gateway & Monitoring](docs/GATEWAY_AND_MONITORING.md)
-- [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
-- [Developer Guide](docs/DEVELOPER_GUIDE.md)
-- [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
 - [Centralized MCP Management & Sync](docs/CENTRALIZED_MANAGEMENT.md)
 - [Remote Transports & Interactive Approvals](docs/REMOTE_TRANSPORTS_AND_APPROVALS.md)
-- [Privacy & Accessibility](docs/PRIVACY_AND_ACCESSIBILITY.md)
+- [Visual Security Policies](docs/SECURITY_POLICIES.md)
+- [Gateway & Monitoring](docs/GATEWAY_AND_MONITORING.md)
 - [SIEM & Distributed Security](docs/SIEM_AND_DISTRIBUTED.md)
-- [Formal Limitation Register](LIMITATION_REGISTER.md)
-- [P12 Completion Report](P12_COMPLETION_REPORT.md)
+- [Privacy & Accessibility](docs/PRIVACY_AND_ACCESSIBILITY.md)
+- [Troubleshooting & Recovery](docs/TROUBLESHOOTING_AND_RECOVERY.md)
+- [Cross-Platform Support Matrix](docs/CROSS_PLATFORM_MATRIX.md)
+- [Developer Guide](docs/DEVELOPER_GUIDE.md)
 
-> **Honest current limitations:** Direct external HTTP/SSE endpoints remain `UNPROTECTED` unless routed through `pincullis proxy-http` / `proxy-sse`. Windows lacks OS-level process sandboxing and kernel `O_NOFOLLOW` (fails closed on `sandbox.mode: "required"`). Code signing/notarization, KMS/HSM credentials, and active-active Raft consensus are not configured/implemented. See [LIMITATION_REGISTER.md](LIMITATION_REGISTER.md).
+### Architecture, Specifications, Implementation & Release Readiness
+- [System Architecture](docs/ARCHITECTURE.md)
+- [Formal Limitation Register](docs/LIMITATION_REGISTER.md)
+- [P12 Completion Report](docs/P12_COMPLETION_REPORT.md)
+- [P11 Release Readiness](docs/P11_RELEASE_READINESS.md)
+- [P10 Specification](docs/P10_SPECIFICATION.md) · [Architecture](docs/P10_ARCHITECTURE.md) · [Implementation](docs/P10_IMPLEMENTATION.md)
+- [P9 Specification](docs/P9_SPECIFICATION.md) · [Architecture](docs/P9_ARCHITECTURE.md) · [Implementation](docs/P9_IMPLEMENTATION.md)
+- [P8 Specification](docs/P8_SPECIFICATION.md) · [Architecture](docs/P8_ARCHITECTURE.md) · [Implementation](docs/P8_IMPLEMENTATION.md)
+
+> **Honest current limitations:** Direct external HTTP/SSE endpoints remain `UNPROTECTED` unless routed through `pincullis proxy-http` / `proxy-sse`. Windows lacks OS-level process sandboxing and kernel `O_NOFOLLOW` (fails closed on `sandbox.mode: "required"`). Code signing/notarization, KMS/HSM credentials, live signed auto-update delivery, and active-active Raft consensus are not configured/implemented. See [docs/LIMITATION_REGISTER.md](docs/LIMITATION_REGISTER.md).
 
 For your own server:
 
@@ -351,9 +379,9 @@ Local (macOS, Node, this repo): lint, build, full `npm test`, `npm run redteam`,
 
 P8 is an optional, additive identity/authentication/authorization/trust layer.
 Enable it with an explicit `p8:` manifest block; P1-P7 behavior is unchanged
-when P8 is absent. See [P8_SPECIFICATION.md](P8_SPECIFICATION.md),
-[P8_ARCHITECTURE.md](P8_ARCHITECTURE.md), and
-[P8_IMPLEMENTATION.md](P8_IMPLEMENTATION.md).
+when P8 is absent. See [docs/P8_SPECIFICATION.md](docs/P8_SPECIFICATION.md),
+[docs/P8_ARCHITECTURE.md](docs/P8_ARCHITECTURE.md), and
+[docs/P8_IMPLEMENTATION.md](docs/P8_IMPLEMENTATION.md).
 
 P8 audit authentication requires a deployment-protected key in `PINCULLIS_P8_AUDIT_KEY` (or the configured `audit_key_env`) and P8 control variables are not passed upstream. P8 is process-context and process-local replay based; native transport/session identity and distributed replay coordination require deployment integration and are not claimed here.
 
@@ -366,12 +394,12 @@ gateway-to-gateway RPC (`POST /p9/rpc`, Ed25519 + optional TLS 1.3/mTLS), and
 atomic distributed replay protection (`SharedFsReplayBackend` and
 `HttpCoordinatorReplayBackend` backed by `P9CoordinatorServer`).
 
-See [P9_SPECIFICATION.md](P9_SPECIFICATION.md),
-[P9_ARCHITECTURE.md](P9_ARCHITECTURE.md), and
-[P9_IMPLEMENTATION.md](P9_IMPLEMENTATION.md).
+See [docs/P9_SPECIFICATION.md](docs/P9_SPECIFICATION.md),
+[docs/P9_ARCHITECTURE.md](docs/P9_ARCHITECTURE.md), and
+[docs/P9_IMPLEMENTATION.md](docs/P9_IMPLEMENTATION.md).
 
-**Status:** Implemented and locally verified on macOS on branch `phase/p9-distributed-security`
-(zero new dependencies). Coordinator durably persists HMAC-authenticated
+**Status:** Implemented and verified across Ubuntu, macOS, and Windows CI matrices
+(Node 20/22/24; zero new dependencies). Coordinator durably persists HMAC-authenticated
 membership/revocation state, threat intelligence state, policy high-water marks,
 and replay state/checkpoints; non-loopback coordinator binds require TLS 1.3 + mTLS
 (`--tls-cert`, `--tls-key`, `--tls-ca`) or explicit `--trusted-tls-terminator`
@@ -389,14 +417,14 @@ P9-authorized incident response workflows (quarantine, sticky revocation, safe
 recovery, HMAC-verified bounded evidence bundles), unified P7/P8/P9/P10 audit
 verification, and `pincullis ops status|health|audit-verify|incidents`.
 
-See [P10_SPECIFICATION.md](P10_SPECIFICATION.md),
-[P10_ARCHITECTURE.md](P10_ARCHITECTURE.md), and
-[P10_IMPLEMENTATION.md](P10_IMPLEMENTATION.md).
+See [docs/P10_SPECIFICATION.md](docs/P10_SPECIFICATION.md),
+[docs/P10_ARCHITECTURE.md](docs/P10_ARCHITECTURE.md), and
+[docs/P10_IMPLEMENTATION.md](docs/P10_IMPLEMENTATION.md).
 
-**Status:** Implemented and locally verified on macOS on branch `phase/p10-security-operations`
-(zero new dependencies). Ubuntu/Linux and Windows Server 2025 CI validation
-(Node 20/22/24) is deferred until P11 completes. No external SIEM/OTLP exporter
-is built in.
+**Status:** Implemented and verified across Ubuntu, macOS, and Windows CI matrices
+(Node 20/22/24; zero new dependencies). Opt-in SIEM export (`webhook` and `otlp-http`)
+is available via Pincullis Desktop (`docs/SIEM_AND_DISTRIBUTED.md`); external collector
+credentials are not bundled.
 
 ## P11: independent validation & release readiness
 
@@ -407,7 +435,12 @@ audit chains, isolates P10 observability errors on denial paths, adds
 [test/p11-validation.test.ts](test/p11-validation.test.ts), and consolidates
 `.github/workflows/ci.yml` into a single 9-job matrix
 (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node `20`, `22`, `24`).
-See [P11_RELEASE_READINESS.md](P11_RELEASE_READINESS.md).
+See [docs/P11_RELEASE_READINESS.md](docs/P11_RELEASE_READINESS.md).
 
-**Release governance:** No release tag, npm publish, or deployment is performed
-without explicit user approval.
+**CI matrix note:** Ubuntu and Windows jobs run in parallel across Node 20/22/24;
+macOS jobs run sequentially (`max-parallel: 1`) to avoid GitHub-hosted arm64
+runner queue cancellations.
+
+**Release governance:** Pre-release `v0.1.0` distributes unsigned desktop
+installers for validation; signed production releases require external signing
+credentials (`docs/LIMITATION_REGISTER.md`).
