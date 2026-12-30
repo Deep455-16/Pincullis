@@ -14,6 +14,8 @@
 
 <p align="center">
   <a href="#installation">Installation</a> ·
+  <a href="#using-pincullis-desktop">Desktop guide</a> ·
+  <a href="#using-the-pincullis-skill">Skill guide</a> ·
   <a href="#protect-your-own-server">Protect a server</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#threat-model-and-results">Results</a> ·
@@ -86,6 +88,157 @@ Install the **Desktop Edition** installer above, open **Skills & Agent Commands*
 - **Desktop security audit & vulnerability register:** [docs/DESKTOP_SECURITY_AUDIT.md](docs/DESKTOP_SECURITY_AUDIT.md) (Electron `45.8.2`, strict CSP without `'unsafe-inline'`, trusted IPC sender checks, canonical registry drift detection, full-fidelity SHA-256 tool pinning, and honest residual risks).
 
 > **Signing notice:** `v0.1.0` pre-release installers are currently **unsigned and not notarized** because Developer ID / Authenticode signing secrets are not yet configured (`LIM-09`). Standard macOS Gatekeeper / Windows SmartScreen warnings apply until trusted signing credentials are added. See [docs/DESKTOP_INSTALLATION.md](docs/DESKTOP_INSTALLATION.md) for installation, uninstall, and signing details.
+
+## Using Pincullis Desktop
+
+The screenshots below show a v0.1.0 test setup on macOS. The counts and events are from that machine; yours will differ.
+
+### First launch
+
+1. Install and open the app (see [Installation](#installation)).
+2. Follow the **Setup Wizard** (also available at the bottom of the sidebar).
+3. Check for **Gateway Online** in the sidebar, then open **Diagnostics** and click **Run Checks**.
+
+If initialization fails, open **Diagnostics** and use **Reinitialize Backend**.
+
+### Overview
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" width="900" alt="Overview dashboard">
+  <br><em>Overview: connected IDEs, MCP servers, pending approvals and recent decisions.</em>
+</p>
+
+Read **Protected** and **Needs Attention** first. A connected IDE or a running gateway does not mean an integration is protected: here both servers are only partially protected.
+
+### IDEs & Agents
+
+<p align="center">
+  <img src="docs/screenshots/ides-agents.png" width="900" alt="IDEs and agents discovery">
+  <br><em>IDEs & Agents: what was detected, and whether it is protected.</em>
+</p>
+
+Adapters exist for Google Antigravity, Cursor, Claude Desktop, VS Code and custom JSON clients. **DETECTED** means the application was found, nothing more. Review the previewed change before applying it, then restart or reload the client and verify.
+
+### Workspace
+
+<p align="center">
+  <img src="docs/screenshots/workspace.png" width="900" alt="Workspace view">
+  <br><em>Workspace: servers per environment and the live allow/block stream with the rule that decided each call.</em>
+</p>
+
+
+### Protection Gates
+
+<p align="center">
+  <img src="docs/screenshots/protection-gates.png" width="900" alt="Protection gates">
+  <br><em>Protection Gates: 12 global criteria and the state of each integration.</em>
+</p>
+
+The global criteria can all pass while an integration stays **PARTIALLY_PROTECTED**, because live verification has not completed. Click **Verify** (or **Verify All**) and read the result.
+
+| State | Meaning |
+|---|---|
+| `PROTECTED` | Routed through Pincullis and verified |
+| `PARTIALLY_PROTECTED` | Routed, but some check is incomplete |
+| `UNPROTECTED` | Not enforced by Pincullis |
+| `UNKNOWN` | Not enough evidence; treat as unprotected |
+
+### Diagnostics
+
+<p align="center">
+  <img src="docs/screenshots/diagnostics.png" width="900" alt="Diagnostics">
+  <br><em>Diagnostics: 15 subsystem checks with recovery actions.</em>
+</p>
+
+**DEGRADED** can come from a single warning. Here the update subsystem warns because no release public key is configured.
+
+### The other sections
+
+| Section | Use it to |
+|---|---|
+| **MCP Server Registry** | Add or import servers, inspect them, pin tools and protect them. Registering a server does not protect it |
+| **Security Policies** | Choose a preset (`strict`, `balanced`, `development`, `read-only`, `custom`), edit YAML, validate, save with a snapshot and roll back. `strict` and `read-only` require the OS sandbox |
+| **Gateway Operations** | Inspect stdio, Streamable HTTP and SSE gateways and bypass posture. HTTP and SSE are enforced only when routed through the proxy |
+| **Approvals** | **Approve Once** or **Deny** a held call. No answer means deny (30 seconds by default). Approvals are bound to the request |
+| **Security Interception Center** | Triage blocks, held approvals and modified tools. Use **Review Diff** before **Approve Update** |
+| **Security Events** | Search recorded decisions and the rules behind them |
+| **Audit & Evidence** | Verify hash chains and export an evidence bundle. It records what passed through Pincullis, not bypasses |
+| **Threat Detection** | Review detections, violations, drift and bypass risks. Detection is rule-based and can miss things |
+
+**Emergency Shutdown** denies pending approvals and blocks all integrations until you clear it and verify again.
+
+### Settings
+
+| Category | What it controls | Default |
+|---|---|---|
+| Appearance & Accessibility | Dark, light or system theme | `dark` |
+| Startup & System Tray | Keep running in the tray on close | off |
+| Updates & Signature Verification | Checks against signed release manifests | off |
+| Security Defaults & Presets | Preset offered for new server policies | `strict` |
+| Gateway & Transports | Summary of supported transports | stdio first |
+| Tool-Definition SHA-256 Pinning | Detects new, modified and removed tools | always on |
+| Interactive Approvals | Holds sensitive calls for a decision | deny on timeout |
+| Privacy & Telemetry | Where data is stored and sent | local only |
+| Audit & Evidence Retention | Name of the audit key variable | `PINCULLIS_P10_AUDIT_KEY` |
+| Opt-In SIEM Integration | Forwarding events to your HTTPS endpoint | disabled |
+| Advanced Mode & Diagnostics | Shows paths, hashes and counters | off |
+
+Use **Save Preferences**, **Cancel** or **Reset Defaults**. A reset keeps policies, pins and audit logs.
+
+## Using the `/pincullis` skill
+
+The skill is a conversational front end to the same backend as the desktop app. It is **not** an MCP server and **not** a security boundary: only the gateway enforces, and a chat reply is not proof that anything is protected.
+
+Install it from **Skills & Agent Commands** with **Install /pincullis for All IDEs**. Installing the skill alone does not install the desktop app.
+
+<p align="center">
+  <img src="docs/screenshots/skills.png" width="900" alt="Skills and agent commands">
+  <br><em>Install status per IDE, and a command box that runs against the shared backend.</em>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/skill-pins.png" width="900" alt="The skill running in Antigravity">
+  <br><em>In Antigravity: an unknown command is rejected, and `pins` reports zero approved pins.</em>
+</p>
+
+
+| Command | What it does | What it does not prove |
+|---|---|---|
+| `/pincullis status` | Gate state, IDE and server counts, protection counts, audit health | That a listed server is protected |
+| `/pincullis discover ides` | Finds IDEs and MCP config files, read-only | A working connection |
+| `/pincullis servers` | Lists discovered and registered servers | Protection |
+| `/pincullis inspect <server>` | Risk findings and tool comparison against pins | That a tool is safe |
+| `/pincullis verify` | Static configuration check | A live upstream probe |
+| `/pincullis reconcile` | Imports discovered servers and records configuration baselines in the central registry | Protection |
+| `/pincullis threats` | Gate state, bypass posture, server findings, blocked calls and drift | That there are no other risks |
+| `/pincullis drift` | External edits to configs that have a recorded baseline | Tool definitions are intact |
+| `/pincullis pins` | Lists approved pins and checks the pin store | That any tool is pinned |
+| `/pincullis approvals` | Lists approval requests | Approval of anything |
+| `/pincullis events` | Recent security events | Complete coverage |
+| `/pincullis diagnostics` | Subsystem health | Enforcement on a given server |
+
+Changes such as `protect` or `approve` are refused without confirmation, and are then carried out in the desktop app or CLI.
+
+**Read `drift` and `pins` carefully.** `drift` compares only integrations with a recorded baseline. The result `0 of 0` means nothing was compared, so run `/pincullis reconcile` first. `0 SHA-256 tool pin(s)` with a verified store means no tool has been approved in the desktop pin store yet. That store (`tool-pins.json`) is separate from the CLI lockfile (`pincullis.lock.json`).
+
+A pin covers a tool's name, description, input schema and annotations. A match shows the definition is unchanged, not that it is safe. A changed tool needs explicit reapproval.
+
+**Routine:** run `status`, `reconcile` (first time), `drift` and `pins`; investigate in Desktop; then verify in **Protection Gates**. Repeat after changing servers, IDE configs, tools or policies.
+
+## Troubleshooting
+
+| Problem | Safe next step |
+|---|---|
+| Gateway or backend not ready | **Diagnostics** → **Run Checks**, then **Reinitialize Backend** |
+| IDE detected but not connected | Check its config path, then add the server and preview the change |
+| Routed but not verified | Restart or reload the client, then **Verify** |
+| MCP server unavailable | Check the command, pinned version and absolute paths |
+| Configuration drift | **Check Sync Conflicts** and compare before overwriting |
+| Tool pin mismatch or approval invalidated | Review the diff; reapprove only if you expected the change |
+| Skill cannot reach the backend | Treat status as unknown and run `pincullis skill status --json` |
+| Unsupported adapter or platform | Configure the proxy manually and read [limitations](#limitations) |
+
+Do not bypass the gateway to work around a problem.
 
 ## Protect your own server
 
@@ -628,6 +781,7 @@ Pincullis Desktop is a cross-platform Enterprise MCP Security Control Center (ma
 
 ### Architecture, Specifications, Implementation & Release Readiness
 - [System Architecture](docs/ARCHITECTURE.md)
+- [Security Policy](SECURITY.md)
 - [Formal Limitation Register](docs/LIMITATION_REGISTER.md)
 - [P12 Completion Report](docs/P12_COMPLETION_REPORT.md)
 - [P11 Release Readiness](docs/P11_RELEASE_READINESS.md)
