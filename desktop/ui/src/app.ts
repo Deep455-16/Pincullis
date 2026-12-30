@@ -428,6 +428,54 @@ function statusBadge(status: string): string {
   return `<span class="badge badge-unknown"><span aria-hidden="true">?</span> ${esc(s)}</span>`;
 }
 
+function announce(message: string, assertive = false): void {
+  const el = document.getElementById(assertive ? "sr-alert-announcer" : "sr-announcer");
+  if (!el) return;
+  el.textContent = "";
+  window.setTimeout(() => {
+    el.textContent = message;
+  }, 15);
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )].filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+
+function attachFocusTrap(container: HTMLElement): (e: KeyboardEvent) => void {
+  const handler = (e: KeyboardEvent) => {
+    if (e.key !== "Tab") return;
+    const focusables = getFocusableElements(container);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || active === first || !container.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !container.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  container.addEventListener("keydown", handler);
+  return handler;
+}
+
+let activeModalTrap: ((e: KeyboardEvent) => void) | null = null;
+let activeLifecycleTrap: ((e: KeyboardEvent) => void) | null = null;
+
+function setBackgroundInert(inert: boolean): void {
+  const appEl = document.getElementById("app") as (HTMLElement & { inert?: boolean }) | null;
+  if (!appEl) return;
+  appEl.inert = inert;
+  if (inert) appEl.setAttribute("aria-hidden", "true");
+  else appEl.removeAttribute("aria-hidden");
+}
+
 function toast(message: string, kind: "ok" | "err" = "ok"): void {
   const root = document.getElementById("toast-root");
   if (!root) return;
@@ -436,14 +484,20 @@ function toast(message: string, kind: "ok" | "err" = "ok"): void {
   el.setAttribute("role", kind === "err" ? "alert" : "status");
   el.textContent = message;
   root.appendChild(el);
+  announce(message, kind === "err");
   window.setTimeout(() => el.remove(), 4500);
 }
 
 function closeModal(): void {
   const root = document.getElementById("modal-root");
   if (!root) return;
+  if (activeModalTrap) {
+    root.removeEventListener("keydown", activeModalTrap);
+    activeModalTrap = null;
+  }
   root.classList.add("hidden");
   root.innerHTML = "";
+  setBackgroundInert(false);
   lastFocusedBeforeModal?.focus();
   lastFocusedBeforeModal = null;
 }
@@ -451,7 +505,12 @@ function closeModal(): void {
 function openModal(title: string, bodyHtml: string, footerHtml: string): HTMLElement {
   lastFocusedBeforeModal = document.activeElement as HTMLElement | null;
   const root = document.getElementById("modal-root")!;
+  if (activeModalTrap) {
+    root.removeEventListener("keydown", activeModalTrap);
+    activeModalTrap = null;
+  }
   root.classList.remove("hidden");
+  setBackgroundInert(true);
   root.innerHTML = `
     <div class="modal" role="document">
       <div class="card-header">
@@ -462,6 +521,7 @@ function openModal(title: string, bodyHtml: string, footerHtml: string): HTMLEle
       <div class="modal-footer">${footerHtml}</div>
     </div>
   `;
+  activeModalTrap = attachFocusTrap(root);
   const closeBtn = root.querySelector("#modal-close-x") as HTMLElement | null;
   closeBtn?.addEventListener("click", closeModal);
   closeBtn?.focus();
@@ -512,7 +572,12 @@ function buildSparklineSvg(points: InterceptionCenterData["trendPoints"]): strin
 
 function showLifecycleOverlay(st: IpcLifecycleStatus): void {
   const overlay = document.getElementById("lifecycle-overlay")!;
+  if (activeLifecycleTrap) {
+    overlay.removeEventListener("keydown", activeLifecycleTrap);
+    activeLifecycleTrap = null;
+  }
   overlay.classList.remove("hidden");
+  setBackgroundInert(true);
   const isInit = st.state === "INITIALIZING" || st.state === "UNINITIALIZED";
   overlay.innerHTML = `
     <div class="lifecycle-card">
@@ -523,13 +588,16 @@ function showLifecycleOverlay(st: IpcLifecycleStatus): void {
       <p>${isInit
         ? "Pincullis is starting the authoritative security engine and IPC dispatcher. Dashboard controls remain locked until verification completes."
         : "The management backend or IPC dispatcher is not ready. In accordance with fail-closed policy, the control center will not display unverified status or authorize operations while unavailable."}</p>
-      ${st.error ? `<div class="notice notice-danger"><strong>${esc(st.error.code)}:</strong> ${esc(st.error.message)}</div>` : ""}
+      ${st.error ? `<div class="notice notice-danger" role="alert"><strong>${esc(st.error.code)}:</strong> ${esc(st.error.message)}</div>` : ""}
       <div class="row-actions">
         <button class="btn btn-primary" id="lc-retry" type="button">Reinitialize Backend</button>
         <button class="btn" id="lc-refresh" type="button">Recheck Status</button>
       </div>
     </div>
   `;
+  activeLifecycleTrap = attachFocusTrap(overlay);
+  (overlay.querySelector("#lc-retry") as HTMLElement | null)?.focus();
+  announce(isInit ? "Initializing Pincullis security backend" : "Security backend unavailable", !isInit);
   overlay.querySelector("#lc-retry")?.addEventListener("click", async () => {
     try {
       const next = await reinitializeBackend();
@@ -562,8 +630,13 @@ function showLifecycleOverlay(st: IpcLifecycleStatus): void {
 function hideLifecycleOverlay(): void {
   const overlay = document.getElementById("lifecycle-overlay");
   if (!overlay) return;
+  if (activeLifecycleTrap) {
+    overlay.removeEventListener("keydown", activeLifecycleTrap);
+    activeLifecycleTrap = null;
+  }
   overlay.classList.add("hidden");
   overlay.innerHTML = "";
+  setBackgroundInert(false);
 }
 
 function renderNav(pendingApprovals = 0, blockedGates = 0, interceptionCount = 0): void {
@@ -573,7 +646,8 @@ function renderNav(pendingApprovals = 0, blockedGates = 0, interceptionCount = 0
     if (item.id === "approvals" && pendingApprovals > 0) pill = `<span class="nav-pill-count nav-pill-warn">${pendingApprovals}</span>`;
     if (item.id === "gates" && blockedGates > 0) pill = `<span class="nav-pill-count">${blockedGates}</span>`;
     if (item.id === "interception" && interceptionCount > 0) pill = `<span class="nav-pill-count">${interceptionCount}</span>`;
-    return `<button class="nav-item ${item.id === currentView ? "active" : ""}" role="tab" aria-selected="${item.id === currentView}" data-view="${item.id}" type="button"><span class="nav-label"><span class="nav-icon">${item.icon}</span><span class="nav-text">${esc(item.label)}</span></span>${pill}</button>`;
+    const active = item.id === currentView;
+    return `<button class="nav-item ${active ? "active" : ""}" id="tab-${item.id}" role="tab" tabindex="${active ? "0" : "-1"}" aria-selected="${active}" aria-controls="view-body" data-view="${item.id}" type="button"><span class="nav-label"><span class="nav-icon">${item.icon}</span><span class="nav-text">${esc(item.label)}</span></span>${pill}</button>`;
   }).join("");
   const buttons = [...nav.querySelectorAll("[data-view]")] as HTMLButtonElement[];
   buttons.forEach((btn, idx) => {
@@ -585,6 +659,12 @@ function renderNav(pendingApprovals = 0, blockedGates = 0, interceptionCount = 0
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         buttons[(idx - 1 + buttons.length) % buttons.length].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        buttons[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        buttons[buttons.length - 1].focus();
       }
     });
   });
@@ -597,6 +677,8 @@ function setHeader(view: ViewId, actionsHtml = "", hideTopbar = false): void {
   document.getElementById("view-title")!.textContent = meta.label;
   document.getElementById("view-subtitle")!.textContent = meta.subtitle;
   document.getElementById("topbar-actions")!.innerHTML = actionsHtml;
+  document.getElementById("view-body")?.setAttribute("aria-labelledby", `tab-${view}`);
+  announce(`Navigated to ${meta.label}`);
 }
 
 function openNotificationsModal(): void {
@@ -825,7 +907,7 @@ async function renderInterception(body: HTMLElement): Promise<void> {
     <div class="card">
       <h2 class="card-title">Critical & High-Priority Threats (${ic.criticalThreats.length})</h2>
       ${ic.criticalThreats.length === 0 ? `<div class="empty-state">No critical threats, lockdown conditions, or config drift detected.</div>` : `
-        <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Threat</th><th>Details</th><th>Remediation</th><th>Action</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th scope="col">Severity</th><th scope="col">Threat</th><th scope="col">Details</th><th scope="col">Remediation</th><th scope="col">Action</th></tr></thead><tbody>
         ${ic.criticalThreats.map((t) => `<tr><td>${statusBadge(t.severity)}</td><td><strong>${esc(t.title)}</strong></td><td>${esc(t.detail)}</td><td>${esc(t.remediation)}</td><td><button class="btn btn-sm" data-ic-go="${esc(t.targetView)}" type="button">Inspect</button></td></tr>`).join("")}
         </tbody></table></div>`}
     </div>
@@ -833,7 +915,7 @@ async function renderInterception(body: HTMLElement): Promise<void> {
     <div class="card">
       <h2 class="card-title">Held Approvals (${ic.heldApprovals.length})</h2>
       ${ic.heldApprovals.length === 0 ? `<div class="stat-foot">No operations are currently held awaiting approval.</div>` : `
-        <div class="table-wrap"><table><thead><tr><th>Server / Tool</th><th>Agent</th><th>Summary</th><th>Expires</th><th>Decision</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th scope="col">Server / Tool</th><th scope="col">Agent</th><th scope="col">Summary</th><th scope="col">Expires</th><th scope="col">Decision</th></tr></thead><tbody>
         ${ic.heldApprovals.map((a) => `<tr><td><strong>${esc(a.serverName)}.${esc(a.toolName)}</strong></td><td>${esc(a.agentId)}</td><td>${esc(a.sanitizedSummary)}</td><td>${esc(a.expiresAt)}</td>
           <td><div class="row-actions"><button class="btn btn-sm btn-primary" data-ic-apr="approve" data-id="${esc(a.approvalId)}" data-hash="${esc(a.requestHash)}" type="button">Approve Once</button><button class="btn btn-sm btn-danger" data-ic-apr="deny" data-id="${esc(a.approvalId)}" data-hash="${esc(a.requestHash)}" type="button">Deny</button></div></td></tr>`).join("")}
         </tbody></table></div>`}
@@ -842,7 +924,7 @@ async function renderInterception(body: HTMLElement): Promise<void> {
     <div class="card">
       <h2 class="card-title">Modified & Unpinned Tool Definitions (${ic.toolIntegrityAlerts.length})</h2>
       ${ic.toolIntegrityAlerts.length === 0 ? `<div class="stat-foot">All discovered tool definitions match approved pins (or no tools discovered yet).</div>` : `
-        <div class="table-wrap"><table><thead><tr><th>Server / Tool</th><th>Status</th><th>Hashes</th><th>Action</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th scope="col">Server / Tool</th><th scope="col">Status</th><th scope="col">Hashes</th><th scope="col">Action</th></tr></thead><tbody>
         ${ic.toolIntegrityAlerts.map((t) => `<tr><td><strong>${esc(t.serverName)}.${esc(t.toolName)}</strong><div class="stat-foot">${esc(t.explanation)}</div></td><td>${statusBadge(t.status)}</td><td><code>${esc(t.approvedHash?.slice(0, 12) ?? "—")}</code> → <code>${esc(t.currentHash?.slice(0, 12) ?? "—")}</code></td>
           <td><div class="row-actions"><button class="btn btn-sm" data-ic-srv="${esc(t.serverId)}" type="button">Review Diff</button><button class="btn btn-sm btn-primary" data-ic-repin="${esc(t.serverId)}" data-tool="${esc(t.toolName)}" type="button">Approve Update</button></div></td></tr>`).join("")}
         </tbody></table></div>`}
@@ -851,7 +933,7 @@ async function renderInterception(body: HTMLElement): Promise<void> {
     <div class="card">
       <h2 class="card-title">Immediate Blocks (${ic.immediateBlocks.length})</h2>
       ${ic.immediateBlocks.length === 0 ? `<div class="stat-foot">No blocked tool calls recorded yet. Explicit deny rules always block immediately without waiting for confirmation.</div>` : `
-        <div class="table-wrap"><table><thead><tr><th>When</th><th>Server / Tool</th><th>Severity</th><th>Rule</th><th>Remediation</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th scope="col">When</th><th scope="col">Server / Tool</th><th scope="col">Severity</th><th scope="col">Rule</th><th scope="col">Remediation</th></tr></thead><tbody>
         ${ic.immediateBlocks.map((b) => `<tr><td>${esc(b.timestamp)}</td><td>${esc(b.server)}${b.tool ? `.${esc(b.tool)}` : ""}<div class="stat-foot">${esc(b.reason)}</div></td><td>${statusBadge(b.severity)}</td><td><code>${esc(b.rule)}</code></td><td>${esc(b.remediation)}</td></tr>`).join("")}
         </tbody></table></div>`}
       <div class="stat-foot">${ic.notes.map((n) => `• ${esc(n)}`).join("<br>")}</div>
@@ -913,7 +995,7 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
           <div class="notice"><strong>Gateway Architecture:</strong> Pincullis is a security gateway positioned between ${esc(activeAgent.displayName)} and external MCP servers — it is <strong>not</strong> an MCP server and does not embed a fake chat client.</div>
           <h3 class="card-title">Connected MCP Servers (${agentServers.length})</h3>
           ${agentServers.length === 0 ? `<div class="empty-state">No MCP servers configured for ${esc(activeAgent.displayName)}. Add one from the MCP Server Registry.</div>` : `
-            <div class="table-wrap"><table><thead><tr><th>Server</th><th>Transport</th><th>Tools</th><th>Gate</th><th>Action</th></tr></thead><tbody>
+            <div class="table-wrap"><table><thead><tr><th scope="col">Server</th><th scope="col">Transport</th><th scope="col">Tools</th><th scope="col">Gate</th><th scope="col">Action</th></tr></thead><tbody>
             ${agentServers.map((s) => {
               const g = gates.integrations.find((x) => x.serverId === s.id);
               return `<tr><td><strong>${esc(s.name)}</strong><div class="stat-foot">${esc(s.category)}</div></td><td>${esc(s.transport)}</td><td>${s.tools.length}</td><td>${statusBadge(g?.state ?? s.protectionStatus)}</td><td><button class="btn btn-sm" data-ws-srv="${esc(s.id)}" type="button">Inspect</button></td></tr>`;
@@ -921,7 +1003,7 @@ async function renderWorkspace(body: HTMLElement): Promise<void> {
             </tbody></table></div>`}
           <h3 class="card-title">Live Activity Stream (${events.events.length} recent)</h3>
           ${events.events.length === 0 ? `<div class="stat-foot">No real backend security events recorded yet.</div>` : `
-            <div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Decision</th><th>Rule</th></tr></thead><tbody>
+            <div class="table-wrap"><table><thead><tr><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Decision</th><th scope="col">Rule</th></tr></thead><tbody>
             ${events.events.slice(0, 8).map((ev) => `<tr><td>${esc(ev.timestamp)}</td><td>${esc(ev.server)}${ev.tool ? `.${esc(ev.tool)}` : ""} — ${esc(ev.reason)}</td><td>${statusBadge(ev.decision)}</td><td><code>${esc(ev.rule)}</code></td></tr>`).join("")}
             </tbody></table></div>`}
         `}
@@ -957,7 +1039,7 @@ async function renderEnvironments(body: HTMLElement): Promise<void> {
     <div class="card">
       <div class="card-header"><h2 class="card-title">Centralized IDE Sync Registry (v${reg.configVersion})</h2><button class="btn btn-sm btn-primary" id="reg-sync-all" type="button">Sync All</button></div>
       ${reg.integrations.length === 0 ? `<div class="stat-foot">No centralized integrations assigned yet. Assign servers in <strong>MCP Server Registry</strong>.</div>` : `
-        <div class="table-wrap"><table><thead><tr><th>Server</th><th>Agent</th><th>Config Path</th><th>Sync Status</th><th>Actions</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th scope="col">Server</th><th scope="col">Agent</th><th scope="col">Config Path</th><th scope="col">Sync Status</th><th scope="col">Actions</th></tr></thead><tbody>
         ${reg.integrations.map((i) => `<tr><td>${esc(i.serverName)}</td><td>${esc(i.agentId)}</td><td><code>${esc(i.configPath)}</code></td><td>${statusBadge(i.syncStatus)}<div class="stat-foot">${esc(i.lastError ?? i.lastSyncedAt ?? i.baselineEstablishedAt ?? "")}${i.driftDetails && i.driftDetails.length ? ` · [${esc(i.driftDetails.join(", "))}]` : ""}</div></td>
           <td><div class="row-actions">${i.externalChangeDetected ? `<button class="btn btn-sm btn-danger" data-resolve="${esc(i.integrationId)}" type="button">Resolve Conflict</button>` : `<button class="btn btn-sm" data-sync="${esc(i.integrationId)}" type="button">Sync</button>`}<button class="btn btn-sm btn-danger" data-unassign="${esc(i.integrationId)}" type="button">Remove</button></div></td></tr>`).join("")}
         </tbody></table></div>`}
@@ -1105,7 +1187,7 @@ async function renderServerDetailsPanel(container: HTMLElement, serverId: string
         ${!pins.storeIntegrityOk ? `<div class="notice notice-danger"><strong>PIN STORE INTEGRITY FAILED:</strong> ${esc(pins.storeError ?? "Failing closed.")}</div>` : ""}
         <h3 class="card-title">Tool-Definition SHA-256 Pins (${pins.summary.total}) — Approved: ${pins.summary.approved} · Modified: ${pins.summary.modified} · New: ${pins.summary.new}</h3>
         ${pins.tools.length === 0 ? `<div class="stat-foot">No tools discovered yet for this server.</div>` : `
-          <div class="table-wrap"><table><thead><tr><th>Tool</th><th>Pin Status</th><th>Hash & Diff</th><th>Action</th></tr></thead><tbody>
+          <div class="table-wrap"><table><thead><tr><th scope="col">Tool</th><th scope="col">Pin Status</th><th scope="col">Hash & Diff</th><th scope="col">Action</th></tr></thead><tbody>
           ${pins.tools.map((t) => `<tr>
             <td><strong>${esc(t.toolName)}</strong></td>
             <td>${statusBadge(t.status)}</td>
@@ -1117,7 +1199,7 @@ async function renderServerDetailsPanel(container: HTMLElement, serverId: string
           </tbody></table></div>`}
         <h3 class="card-title">Security Inspection Findings (${inspection.counts.total})</h3>
         ${inspection.findings.length === 0 ? `<div class="notice notice-ok">No static security findings detected. Absence of findings does not guarantee universal safety.</div>` : `
-          <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>Evidence</th><th>Enforcement</th><th>Remediation</th></tr></thead><tbody>
+          <div class="table-wrap"><table><thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Evidence</th><th scope="col">Enforcement</th><th scope="col">Remediation</th></tr></thead><tbody>
           ${inspection.findings.map((f) => `<tr><td>${statusBadge(f.severity)}</td><td><strong>${esc(f.title)}</strong><div class="stat-foot">${esc(f.kind)} · ${esc(f.category)}</div></td><td><code>${esc(f.evidence)}</code></td><td>${statusBadge(f.enforcementAvailable)}</td><td>${esc(f.remediation)}</td></tr>`).join("")}
           </tbody></table></div>`}
         <div class="stat-foot">${inspection.limitations.map((l) => `• ${esc(l)}`).join("<br>")}</div>
@@ -1154,7 +1236,7 @@ async function refreshServersTableOnly(): Promise<void> {
     return;
   }
   tableWrap.innerHTML = `
-    <div class="table-wrap"><table><thead><tr><th>Server</th><th>Category</th><th>IDE</th><th>Transport</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Server</th><th scope="col">Category</th><th scope="col">IDE</th><th scope="col">Transport</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>
     ${filtered.map((s) => `<tr><td><strong>${esc(s.name)}</strong><div class="stat-foot"><code>${esc(s.command ?? s.endpoint ?? "")}</code></div></td><td>${esc(s.category)}</td><td>${esc(s.agentDisplayName)}</td><td>${esc(s.transport)}</td><td>${statusBadge(s.protectionStatus)}<div class="stat-foot">${esc(s.statusReason)}</div></td>
       <td><div class="row-actions">
         <button class="btn btn-sm" data-act="details" data-id="${esc(s.id)}" type="button">Details</button>
@@ -1304,7 +1386,7 @@ async function renderGates(body: HTMLElement): Promise<void> {
     <div class="card">
       <h2 class="card-title">Per-Integration Protection Gates (${gates.integrations.length})</h2>
       ${gates.integrations.length === 0 ? `<div class="empty-state">No integrations discovered yet.</div>` : `
-      <div class="table-wrap"><table><thead><tr><th>Integration</th><th>Transport</th><th>Gate State</th><th>Routing / Policy / Verify</th><th>Risk & Remediation</th><th>Actions</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Integration</th><th scope="col">Transport</th><th scope="col">Gate State</th><th scope="col">Routing / Policy / Verify</th><th scope="col">Risk & Remediation</th><th scope="col">Actions</th></tr></thead><tbody>
       ${gates.integrations.map((g) => `<tr>
         <td><strong>${esc(g.serverName)}</strong><div class="stat-foot">${esc(g.agentDisplayName)} · ${esc(g.category)}</div></td>
         <td>${esc(g.transport)}</td>
@@ -1406,7 +1488,7 @@ async function refreshEventsTableOnly(): Promise<void> {
   if (seq !== eventQuerySeq) return;
   tableWrap.innerHTML = page.events.length === 0
     ? `<div class="empty-state">No security events match your current query.</div>`
-    : `<div class="table-wrap"><table><thead><tr><th>When</th><th>What Happened</th><th>Decision</th><th>Why (Rule)</th><th>Next Step</th></tr></thead><tbody>
+    : `<div class="table-wrap"><table><thead><tr><th scope="col">When</th><th scope="col">What Happened</th><th scope="col">Decision</th><th scope="col">Why (Rule)</th><th scope="col">Next Step</th></tr></thead><tbody>
       ${page.events.map((e) => `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""} — ${esc(e.reason)}</td><td>${statusBadge(e.decision)} ${statusBadge(e.severity)}</td><td><code>${esc(e.rule)}</code></td><td>${e.decision === "block" ? "Review policy rule if legitimate." : "No action needed."}</td></tr>`).join("")}
       </tbody></table></div>`;
 }
@@ -1449,7 +1531,7 @@ async function renderAudit(body: HTMLElement): Promise<void> {
     </div>
     <div class="card"><h2 class="card-title">Verified Audit Chains</h2>
       ${audit.checks.length === 0 ? `<div class="stat-foot">No audit log files discovered yet.</div>` : `
-      <div class="table-wrap"><table><thead><tr><th>Source</th><th>Path</th><th>Records</th><th>Status</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Source</th><th scope="col">Path</th><th scope="col">Records</th><th scope="col">Status</th></tr></thead><tbody>
       ${audit.checks.map((c) => `<tr><td>${esc(c.source)}</td><td><code>${esc(c.path)}</code></td><td>${c.records ?? "—"}</td><td>${statusBadge(c.ok ? "PASS" : "FAIL")} ${esc(c.problem ?? "")}</td></tr>`).join("")}
       </tbody></table></div>`}
     </div>
@@ -1479,7 +1561,7 @@ async function renderThreats(body: HTMLElement): Promise<void> {
     </div>
     <div class="card"><h2 class="card-title">Recent High-Signal Threats & Denials</h2>
       ${th.recentThreats.length === 0 ? `<div class="empty-state">No high-signal threat events or blocked calls recorded.</div>` : `
-      <div class="table-wrap"><table><thead><tr><th>When</th><th>Source</th><th>Server / Tool</th><th>Rule</th><th>Decision</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th scope="col">When</th><th scope="col">Source</th><th scope="col">Server / Tool</th><th scope="col">Rule</th><th scope="col">Decision</th></tr></thead><tbody>
       ${th.recentThreats.map((e) => `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.source)}</td><td>${esc(e.server)}${e.tool ? `.${esc(e.tool)}` : ""}</td><td><code>${esc(e.rule)}</code></td><td>${statusBadge(e.decision)} ${statusBadge(e.severity)}</td></tr>`).join("")}
       </tbody></table></div>`}
       <div class="stat-foot">${th.notes.map((n) => `• ${esc(n)}`).join("<br>")}</div>
@@ -1496,7 +1578,7 @@ async function renderDiagnostics(body: HTMLElement): Promise<void> {
     <div class="card">
       <div class="card-header"><h2 class="card-title">Overall Diagnostics Status (15 Subsystems)</h2>${statusBadge(diag.overallStatus)}</div>
       <p class="stat-foot">IPC Dispatcher: ${statusBadge(ipc.state)} · Requests: ${ipc.requestCount ?? 0} · Errors: ${ipc.errorCount ?? 0} · Restarts: ${ipc.restartCount ?? 0} · In-flight: ${ipc.inFlightCount ?? 0}</p>
-      <div class="table-wrap"><table><thead><tr><th>Subsystem</th><th>Status</th><th>Details</th><th>Recovery</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Subsystem</th><th scope="col">Status</th><th scope="col">Details</th><th scope="col">Recovery</th></tr></thead><tbody>
       ${diag.subsystems.map((s) => `<tr><td><strong>${esc(s.name)}</strong></td><td>${statusBadge(s.status)}</td><td>${esc(s.detail)}${s.error ? `<div class="stat-foot">${esc(s.error)}</div>` : ""}</td>
         <td>${s.recoveryAction ? `<button class="btn btn-sm" data-rec="${esc(s.recoveryAction)}" type="button">${esc(s.recoveryAction === "clear-lockdown" ? "Clear Lockdown" : s.recoveryAction)}</button>` : "—"}</td></tr>`).join("")}
       </tbody></table></div>
@@ -1574,7 +1656,7 @@ async function renderSkills(body: HTMLElement): Promise<void> {
 
     <div class="card">
       <h2 class="card-title">Host IDE Skill Installations</h2>
-      <div class="table-wrap"><table><thead><tr><th>Host IDE</th><th>Status</th><th>Target Directory</th><th>Details</th><th>Action</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Host IDE</th><th scope="col">Status</th><th scope="col">Target Directory</th><th scope="col">Details</th><th scope="col">Action</th></tr></thead><tbody>
       ${st.hosts.map((h) => `<tr>
         <td><strong>${esc(h.displayName)}</strong></td>
         <td>${statusBadge(h.installed ? (h.compatible && h.sha256Match ? "VERIFIED" : "PARTIAL") : "UNKNOWN")}</td>

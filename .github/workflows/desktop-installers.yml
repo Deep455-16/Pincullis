@@ -49,6 +49,22 @@ jobs:
       - name: Install Electron packaging dependencies
         working-directory: desktop
         run: npm install --no-audit --no-fund
+      - name: Code signing preflight check
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          REQ_FLAG=""
+          if [ "${{ github.event_name }}" = "release" ]; then
+            REQ_FLAG="--require-signed"
+          fi
+          node desktop/scripts/verify-signing.mjs --preflight $REQ_FLAG --out desktop/release/signing-preflight-${{ matrix.artifact_suffix }}.json
       - name: Build macOS installers (arm64 + x64 dmg & zip)
         if: runner.os == 'macOS'
         working-directory: desktop
@@ -98,6 +114,67 @@ jobs:
         run: npm run dist:linux
       - name: Verify built installer artifacts and generate SHA256SUMS.txt
         run: node desktop/scripts/verify-installer.mjs desktop/release
+      - name: Verify artifact code signatures and notarization status
+        shell: bash
+        run: |
+          REQ_FLAG=""
+          if [ "${{ github.event_name }}" = "release" ]; then
+            REQ_FLAG="--require-signed"
+          fi
+          node desktop/scripts/verify-signing.mjs --verify desktop/release $REQ_FLAG --out desktop/release/signing-report-${{ matrix.artifact_suffix }}.json
+      - name: Validate Ed25519 update manifest signing and verification (CI test key)
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+            const { execFileSync } = require("node:child_process");
+            const dir = path.resolve("desktop/release");
+            const files = fs.readdirSync(dir).filter((f) => /\.(dmg|exe|AppImage|deb)$/i.test(f));
+            if (files.length === 0) process.exit(1);
+            const art = path.join(dir, files[0]);
+            const kp = crypto.generateKeyPairSync("ed25519", {
+              publicKeyEncoding: { type: "spki", format: "pem" },
+              privateKeyEncoding: { type: "pkcs8", format: "pem" },
+            });
+            const plat = process.platform;
+            const arch = process.arch === "arm64" ? "arm64" : "x64";
+            const out = path.join(dir, "update-manifest-ci-test.json");
+            execFileSync(process.execPath, [
+              "desktop/scripts/generate-update-manifest.mjs",
+              "--artifact", art,
+              "--version", "0.1.0",
+              "--url", "https://github.com/Deep455-16/Pincullis/releases/download/v0.1.0/" + encodeURIComponent(files[0]),
+              "--platform", plat,
+              "--arch", arch,
+              "--key-id", "ci-ephemeral-test-key",
+              "--channel", "dev",
+              "--sequence", "1",
+              "--expires-hours", "24",
+              "--test-key",
+              "--out", out,
+            ], { env: { ...process.env, PINCULLIS_RELEASE_SIGNING_KEY: kp.privateKey }, stdio: "inherit" });
+            execFileSync(process.execPath, [
+              "desktop/scripts/verify-update-manifest.mjs",
+              "--manifest", out,
+              "--artifact", art,
+              "--channel", "dev",
+              "--platform", plat,
+              "--arch", arch,
+              "--allow-test-keys",
+            ], { env: { ...process.env, PINCULLIS_UPDATE_PUBLIC_KEY: kp.publicKey }, stdio: "inherit" });
+            // Confirm production mode (no --allow-test-keys) REJECTS test manifest.
+            let rejected = false;
+            try {
+              execFileSync(process.execPath, [
+                "desktop/scripts/verify-update-manifest.mjs",
+                "--manifest", out,
+              ], { env: { ...process.env, PINCULLIS_UPDATE_PUBLIC_KEY: kp.publicKey }, stdio: "pipe" });
+            } catch { rejected = true; }
+            if (!rejected) { console.error("ERROR: test manifest was not rejected in production mode"); process.exit(1); }
+            console.log("OK: CI ephemeral Ed25519 update manifest signed, verified, and rejected in prod mode.");
+          '
 
       - name: Real installation, zero-terminal launch & uninstall test (macOS native DMG)
         if: runner.os == 'macOS'
@@ -291,4 +368,6 @@ jobs:
             desktop/release/*.deb
             desktop/release/SHA256SUMS.txt
             desktop/release/smoke-report-*.json
+            desktop/release/signing-*.json
+            desktop/release/update-manifest-ci-test.json
           if-no-files-found: error

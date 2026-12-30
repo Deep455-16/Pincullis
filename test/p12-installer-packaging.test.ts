@@ -158,6 +158,20 @@ describe("P12 real installer packaging and zero-terminal integration", () => {
     expect(wf).toContain("--smoke-test");
     expect(wf).toContain("--smoke-out=");
     expect(wf).toContain("SHA256SUMS.txt");
+    expect(wf).toContain("verify-signing.mjs");
+    expect(wf).toContain("verify-update-manifest.mjs");
+    expect(wf).toContain("--require-signed");
     expect(wf).not.toContain("push_tags:");
+  });
+
+  it("enforces fail-closed signing preflight when --require-signed is set without credentials", () => {
+    const src = readFileSync(resolve(desktopRoot, "scripts", "verify-signing.mjs"), "utf8");
+    expect(src).toContain("--preflight");
+    expect(src).toContain("--require-signed");
+    expect(src).toContain("UNSIGNED_DEVELOPMENT_PRE_RELEASE");
+    expect(src).toContain("codesign");
+    expect(src).toContain("Get-AuthenticodeSignature");
+    expect(src).toContain("spctl");
+    expect(src).toContain("stapler");
   });
 });

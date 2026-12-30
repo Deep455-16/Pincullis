@@ -93,7 +93,17 @@ The full list is in the [limitation register](docs/LIMITATION_REGISTER.md).
 | 📌 **Pinned** | Tool definitions and launch commands need reapproval on change |
 | 🧮 **Local and deterministic** | No LLM calls in decisions |
 
-See [architecture](docs/ARCHITECTURE.md).
+### Five distinct layers of tool safety (`LIM-16`)
+
+Pincullis explicitly separates five controls — **a matching SHA-256 hash never proves a tool is safe**:
+
+1. **Integrity verification** (`src/pin.ts`, `src/p12/tool-integrity.ts`): Canonical SHA-256 pins bind `{ name, description, inputSchema, annotations }` plus server identity/transport/endpoint. Any change quarantines the tool and invalidates pending approvals.
+2. **Policy authorization** (`src/policy.ts`): Deterministic default-deny evaluation over paths, hosts, arguments, SQL/terminal/Git semantics, and environment allowlists. Deny overrides allow.
+3. **Behavioral risk detection** (`src/p12/tool-integrity.ts`, `src/p12/security-inspector.ts`, `src/p12/response-inspector.ts`): Diff risk analysis (`schema-expansion`, `additional-properties-widened`, `required-field-removed`, `parameter-type-changed`, `annotation-weakened`, `tool-replacement`), least-privilege recommendations, prompt-injection & exfiltration heuristics across descriptions, tool inputs (`inspectSuspiciousToolInput`), and upstream responses (`redact` / `block`).
+4. **Human approval** (`src/p12/approvals.ts`): Single-use, request-hash-bound, tool-hash-bound interactive approvals with timeout default-DENY and tamper-evident audit trails (`tool-integrity.audit.jsonl`, `approvals.audit.jsonl`).
+5. **Residual semantic & prompt-injection risk**: Static and heuristic inspection cannot guarantee universal prompt-injection immunity or understand arbitrary upstream code behavior. Explicit human review and least-privilege policies remain mandatory.
+
+See [architecture](docs/ARCHITECTURE.md), [tool integrity](docs/TOOL_INTEGRITY.md), and [release security](docs/RELEASE_SECURITY.md).
 
 ## ✅ Using Pincullis safely
 

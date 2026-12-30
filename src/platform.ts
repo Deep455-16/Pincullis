@@ -27,6 +27,13 @@ export interface PlatformCapabilities {
   processIsolation: ProcessIsolation;
   jobObject: "implemented" | "not-implemented" | "not-applicable";
   kernelNoFollow: boolean;
+  windowsHandleFs?: {
+    available: boolean;
+    backend: "win32-reparse-handle" | "not-applicable";
+    enforcesReparsePointOpen: boolean;
+    enforcesFinalPathByHandle: boolean;
+    reason: string;
+  };
   symlinks: SymlinkCapabilities;
   notes: string[];
 }
@@ -566,6 +573,23 @@ export function detectCapabilities(
     processIsolation: sandboxProbe.available ? "sandbox-child-tree" : "none",
     jobObject: platform === "win32" ? "not-implemented" : "not-applicable",
     kernelNoFollow: platform !== "win32",
+    windowsHandleFs:
+      platform === "win32"
+        ? {
+            available: true,
+            backend: "win32-reparse-handle",
+            enforcesReparsePointOpen: true,
+            enforcesFinalPathByHandle: true,
+            reason:
+              "Windows native handle backend (src/windows-fs.ts) validates FILE_FLAG_OPEN_REPARSE_POINT, reparse tags, GetFinalPathNameByHandleW, and file index identity via PowerShell P/Invoke. Node.js itself still lacks kernel O_NOFOLLOW.",
+          }
+        : {
+            available: false,
+            backend: "not-applicable",
+            enforcesReparsePointOpen: false,
+            enforcesFinalPathByHandle: false,
+            reason: "POSIX host uses native kernel O_NOFOLLOW | O_DIRECTORY directly.",
+          },
     symlinks: probeSymlinkCapabilities(),
     notes,
   };

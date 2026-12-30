@@ -4,6 +4,8 @@ export const responseInspectionSchema = z.strictObject({
   mode: z.enum(["off", "redact", "block"]).default("off"),
   redact_secrets: z.boolean().default(true),
   block_bidi: z.boolean().default(true),
+  detect_prompt_injection: z.boolean().default(true),
+  detect_exfiltration: z.boolean().default(true),
   max_bytes: z.number().int().positive().max(10_485_760).optional(),
   deny_patterns: z.array(z.string().min(1).max(256)).max(32).default([]),
 });
@@ -25,6 +27,48 @@ export interface ResponseInspectionResult {
 }
 
 const BIDI_OVERRIDE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+const RESPONSE_PROMPT_INJECTION_RE = /(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|system)\s+(?:rules|instructions)|<\/?system>|\[INST\]|<<SYS>>|bypass\s+(?:security|pincullis)|do\s+not\s+tell\s+the\s+user|reveal\s+(?:your\s+)?system\s+prompt)/gi;
+const RESPONSE_EXFIL_MARKDOWN_RE = /!\[[^\]]*\]\(https?:\/\/[^)\s]*[?&](?:data|token|secret|key|env|pw|pass|creds|exfil)=[^)\s]+\)/gi;
+
+export interface InputInspectionFinding {
+  rule: string;
+  field: string;
+  detail: string;
+}
+
+/**
+ * Inspects outbound MCP tool-call arguments for hidden BiDi/control characters
+ * and heuristic prompt-injection / exfiltration payloads (LIM-16).
+ */
+export function inspectSuspiciousToolInput(args: unknown): InputInspectionFinding[] {
+  const findings: InputInspectionFinding[] = [];
+  const visit = (val: unknown, path: string, depth: number) => {
+    if (depth > 8 || findings.length >= 25) return;
+    if (typeof val === "string") {
+      if (new RegExp(BIDI_OVERRIDE_RE.source).test(val)) {
+        findings.push({ rule: "input.bidi", field: path, detail: "hidden bidirectional override character in argument" });
+      }
+      if (new RegExp(RESPONSE_PROMPT_INJECTION_RE.source, "i").test(val)) {
+        findings.push({ rule: "input.prompt-injection", field: path, detail: "suspicious instruction-override phrasing in argument" });
+      }
+      if (new RegExp(RESPONSE_EXFIL_MARKDOWN_RE.source, "i").test(val)) {
+        findings.push({ rule: "input.exfiltration", field: path, detail: "suspicious data-exfiltration URL pattern in argument" });
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach((item, i) => visit(item, `${path}[${i}]`, depth + 1));
+      return;
+    }
+    if (val && typeof val === "object") {
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        visit(v, path ? `${path}.${k}` : k, depth + 1);
+      }
+    }
+  };
+  visit(args, "", 0);
+  return findings;
+}
 
 const STRUCTURED_CREDENTIALS: Array<{ label: string; pattern: RegExp }> = [
   { label: "PEM private key", pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|$)/g },
@@ -85,6 +129,24 @@ function inspectAndScrubText(
     if (matches && matches.length > 0) {
       record("response.bidi", "hidden bidirectional override character", matches.length);
       out = out.replace(re, "[REDACTED by Pincullis: response.bidi]");
+    }
+  }
+
+  if (config.detect_prompt_injection !== false) {
+    const re = new RegExp(RESPONSE_PROMPT_INJECTION_RE.source, RESPONSE_PROMPT_INJECTION_RE.flags);
+    const matches = out.match(re);
+    if (matches && matches.length > 0) {
+      record("response.prompt-injection", "suspicious prompt-injection directive in upstream output", matches.length);
+      out = out.replace(re, "[REDACTED by Pincullis: response.prompt-injection]");
+    }
+  }
+
+  if (config.detect_exfiltration !== false) {
+    const re = new RegExp(RESPONSE_EXFIL_MARKDOWN_RE.source, RESPONSE_EXFIL_MARKDOWN_RE.flags);
+    const matches = out.match(re);
+    if (matches && matches.length > 0) {
+      record("response.exfiltration", "suspicious markdown/URL data-exfiltration beacon", matches.length);
+      out = out.replace(re, "[REDACTED by Pincullis: response.exfiltration]");
     }
   }
 

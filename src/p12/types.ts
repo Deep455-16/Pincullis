@@ -424,6 +424,12 @@ export interface UpdateManifest {
   sha256: string;
   signature: string;
   publishedAt: string;
+  keyId?: string;
+  channel?: "stable" | "beta" | "canary" | "dev";
+  sequence?: number;
+  expiresAt?: string;
+  artifactBytes?: number;
+  isTestManifest?: boolean;
   notes?: string;
 }
 
@@ -658,6 +664,12 @@ export const updateManifestSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/i),
   signature: z.string().min(16).max(512),
   publishedAt: z.string().min(1),
+  keyId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional(),
+  channel: z.enum(["stable", "beta", "canary", "dev"]).optional(),
+  sequence: z.number().int().positive().max(1_000_000_000).optional(),
+  expiresAt: z.string().min(1).optional(),
+  artifactBytes: z.number().int().positive().optional(),
+  isTestManifest: z.boolean().optional(),
   notes: safeString(2048).optional(),
 });
 

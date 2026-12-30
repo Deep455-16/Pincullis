@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { canonical, pinnedFields, toolHash, type ToolDef } from "../pin.js";
-import { safeAtomicWriteNoFollow, safeReadFileNoFollow } from "../safefs.js";
+import { safeAppendAuditNoFollow, safeAtomicWriteNoFollow, safeReadFileNoFollow } from "../safefs.js";
 import { DesktopBackendError, type McpTransportType } from "./types.js";
 
 export type ToolPinStatus =
@@ -45,6 +45,12 @@ export interface ToolFieldDiff {
   after?: unknown;
 }
 
+export interface ToolDiffRiskAnalysis {
+  riskLevel: "low" | "medium" | "high" | "critical";
+  signals: string[];
+  summary: string;
+}
+
 export interface ToolComparisonEntry {
   toolName: string;
   status: ToolPinStatus;
@@ -52,10 +58,19 @@ export interface ToolComparisonEntry {
   currentHash?: string;
   serverIdentityChanged: boolean;
   requiresReapproval: boolean;
+  quarantined: boolean;
   diffs: ToolFieldDiff[];
+  riskAnalysis?: ToolDiffRiskAnalysis;
   approvedAt?: string;
   policyVersion?: string;
   explanation: string;
+}
+
+export interface LeastPrivilegeRecommendation {
+  toolName: string;
+  suggestedAction: "allow-scoped" | "require-approval" | "deny";
+  reasons: string[];
+  controls: string[];
 }
 
 export interface ToolComparisonReport {
@@ -247,11 +262,160 @@ export function diffToolDefinitions(
   return diffs;
 }
 
+/**
+ * Semantic risk classification over a tool-definition diff (LIM-16).
+ * Distinguishes integrity mismatches from the specific capability/trust regressions introduced.
+ */
+export function analyzeToolDiffRisk(
+  approved: ToolPinRecord,
+  current: ToolDef,
+  currentIdentity: ToolServerIdentity,
+  diffs: ToolFieldDiff[],
+): ToolDiffRiskAnalysis {
+  const signals: string[] = [];
+  let level: ToolDiffRiskAnalysis["riskLevel"] = "low";
+  const bump = (next: ToolDiffRiskAnalysis["riskLevel"]) => {
+    const order = { low: 1, medium: 2, high: 3, critical: 4 };
+    if (order[next] > order[level]) level = next;
+  };
+
+  const beforeSchema = asRecord(approved.definition.inputSchema);
+  const afterSchema = asRecord(current.inputSchema);
+  const beforeProps = Object.keys(asRecord(beforeSchema?.properties) ?? {}).sort();
+  const afterProps = Object.keys(asRecord(afterSchema?.properties) ?? {}).sort();
+  const addedProps = afterProps.filter((k) => !beforeProps.includes(k));
+  if (addedProps.length > 0) {
+    signals.push(`schema-expansion: added parameter(s) [${addedProps.join(", ")}]`);
+    bump("high");
+  }
+
+  if (beforeSchema?.additionalProperties === false && afterSchema?.additionalProperties !== false) {
+    signals.push("additional-properties-widened: schema no longer rejects unknown parameters");
+    bump("high");
+  }
+
+  const beforeReq = Array.isArray(beforeSchema?.required) ? beforeSchema.required.map(String) : [];
+  const afterReq = Array.isArray(afterSchema?.required) ? afterSchema.required.map(String) : [];
+  const removedReq = beforeReq.filter((r) => !afterReq.includes(r));
+  if (removedReq.length > 0) {
+    signals.push(`required-field-removed: [${removedReq.join(", ")}]`);
+    bump("medium");
+  }
+
+  const beforeTypes = extractSchemaTypes(approved.definition.inputSchema);
+  const afterTypes = extractSchemaTypes(current.inputSchema);
+  for (const k of Object.keys(beforeTypes)) {
+    if (afterTypes[k] && beforeTypes[k] !== afterTypes[k]) {
+      signals.push(`parameter-type-changed: ${k} (${beforeTypes[k]} -> ${afterTypes[k]})`);
+      bump("high");
+    }
+  }
+
+  const beforeAnn = asRecord(approved.definition.annotations) ?? {};
+  const afterAnn = asRecord(current.annotations) ?? {};
+  if (beforeAnn.readOnlyHint === true && afterAnn.readOnlyHint === false) {
+    signals.push("annotation-weakened: readOnlyHint changed true -> false");
+    bump("critical");
+  }
+  if (beforeAnn.destructiveHint !== true && afterAnn.destructiveHint === true) {
+    signals.push("annotation-weakened: destructiveHint enabled");
+    bump("critical");
+  }
+  if (beforeAnn.openWorldHint !== true && afterAnn.openWorldHint === true) {
+    signals.push("annotation-weakened: openWorldHint enabled");
+    bump("high");
+  }
+
+  if ((approved.endpoint ?? null) !== (currentIdentity.endpoint ?? null)) {
+    signals.push("endpoint-changed");
+    bump("critical");
+  }
+  if (approved.transport !== currentIdentity.transport) {
+    signals.push("transport-changed");
+    bump("critical");
+  }
+  if (approved.serverIdentityHash !== computeServerIdentityHash(currentIdentity)) {
+    signals.push("server-identity-changed");
+    bump("critical");
+  }
+
+  if (diffs.some((d) => d.field === "description")) {
+    signals.push("description-changed");
+    bump("medium");
+  }
+
+  const replaced =
+    diffs.some((d) => d.field === "description") &&
+    (addedProps.length > 0 || removedReq.length > 0 || diffs.some((d) => d.field === "inputSchema.parameterTypes")) &&
+    approved.serverIdentityHash !== computeServerIdentityHash(currentIdentity);
+  if (replaced) {
+    signals.push("tool-replacement");
+    bump("critical");
+  }
+
+  return {
+    riskLevel: level,
+    signals,
+    summary: signals.length > 0
+      ? `Risk ${level.toUpperCase()}: ${signals.join("; ")}`
+      : "Definition changed; manual review required before reapproval.",
+  };
+}
+
+/**
+ * Generates deterministic least-privilege policy recommendations for a tool definition.
+ */
+export function recommendLeastPrivilegePolicy(tool: ToolDef, category?: string): LeastPrivilegeRecommendation {
+  const name = tool.name.toLowerCase();
+  const desc = (tool.description ?? "").toLowerCase();
+  const ann = asRecord(tool.annotations) ?? {};
+  const reasons: string[] = [];
+  const controls: string[] = ["Pin exact SHA-256 definition hash", "Enable response_inspection: { mode: \"redact\" }"];
+
+  if (/(exec|shell|bash|zsh|cmd|powershell|spawn|eval|run_command)/.test(name)) {
+    reasons.push("Tool exposes command or code execution capability.");
+    controls.push("Restrict to executable allowlist", "Require human approval for each invocation");
+    return { toolName: tool.name, suggestedAction: "deny", reasons, controls };
+  }
+  if (ann.destructiveHint === true || /(delete|drop|truncate|remove|destroy|force_push|reset)/.test(name)) {
+    reasons.push("Tool appears destructive or irreversible.");
+    controls.push("Set approval.required: true", "Scope path/repo/table allowlists tightly");
+    return { toolName: tool.name, suggestedAction: "require-approval", reasons, controls };
+  }
+  if (ann.openWorldHint === true || /(fetch|http|curl|request|browse|navigate|post|upload)/.test(name) || category === "browser" || category === "api-http") {
+    reasons.push("Tool interacts with external network endpoints.");
+    controls.push("Restrict allow.hosts strictly", "Block private/loopback SSRF ranges");
+    return { toolName: tool.name, suggestedAction: "require-approval", reasons, controls };
+  }
+  if (ann.readOnlyHint === true || /^(get|list|read|search|inspect|stat|describe|find)/.test(name) || /read[- ]only/.test(desc)) {
+    reasons.push("Tool appears read-only based on name, description, or annotations.");
+    controls.push("Restrict allow.paths to workspace directory", "Keep deny.paths for .env, .ssh, and credentials");
+    return { toolName: tool.name, suggestedAction: "allow-scoped", reasons, controls };
+  }
+  reasons.push("Tool capability could not be classified as strictly read-only.");
+  controls.push("Default to deny or require explicit approval until reviewed");
+  return { toolName: tool.name, suggestedAction: "require-approval", reasons, controls };
+}
+
 export class ToolIntegrityStore {
   private readonly filePath: string;
+  private readonly auditPath: string;
 
   constructor(private readonly stateDir: string) {
     this.filePath = join(stateDir, "tool-pins.json");
+    this.auditPath = join(stateDir, "tool-integrity.audit.jsonl");
+  }
+
+  private writeAuditEvent(event: Record<string, unknown>): void {
+    try {
+      mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
+      safeAppendAuditNoFollow(
+        this.auditPath,
+        JSON.stringify({ timestamp: new Date().toISOString(), ...event }) + "\n",
+      );
+    } catch {
+      // Never swallow store integrity failures; audit helper stays best-effort only for read comparisons.
+    }
   }
 
   getPath(): string {
@@ -351,6 +515,7 @@ export class ToolIntegrityStore {
           currentHash: computeToolDefinitionHash(t),
           serverIdentityChanged: false,
           requiresReapproval: true,
+          quarantined: true,
           diffs: [],
           explanation: read.error,
         })),
@@ -378,8 +543,9 @@ export class ToolIntegrityStore {
           currentHash,
           serverIdentityChanged: false,
           requiresReapproval: true,
+          quarantined: true,
           diffs: [],
-          explanation: "Tool has no approved SHA-256 pin. Explicit approval is required before execution.",
+          explanation: "Tool has no approved SHA-256 pin. Quarantined until explicit approval.",
         });
         continue;
       }
@@ -388,6 +554,7 @@ export class ToolIntegrityStore {
       const hashChanged = approved.definitionHash !== currentHash;
       if (idChanged || hashChanged) {
         const diffs = diffToolDefinitions(approved, tool, identity);
+        const riskAnalysis = analyzeToolDiffRisk(approved, tool, identity, diffs);
         entries.push({
           toolName: tool.name,
           status: "MODIFIED",
@@ -395,12 +562,14 @@ export class ToolIntegrityStore {
           currentHash,
           serverIdentityChanged: idChanged,
           requiresReapproval: true,
+          quarantined: true,
           diffs,
+          riskAnalysis,
           approvedAt: approved.approvedAt,
           policyVersion: approved.policyVersion,
           explanation: idChanged
-            ? "Server identity, transport, or endpoint changed since approval. Execution is blocked until reapproved."
-            : `Tool definition changed (${diffs.map((d) => d.field).join(", ") || "content"}). Execution is blocked until reapproved.`,
+            ? `Server identity, transport, or endpoint changed since approval (${riskAnalysis.summary}). Quarantined until reapproved.`
+            : `Tool definition changed (${riskAnalysis.summary}). Quarantined until reapproved.`,
         });
         continue;
       }
@@ -412,10 +581,11 @@ export class ToolIntegrityStore {
         currentHash,
         serverIdentityChanged: false,
         requiresReapproval: false,
+        quarantined: false,
         diffs: [],
         approvedAt: approved.approvedAt,
         policyVersion: approved.policyVersion,
-        explanation: "Definition SHA-256 and server identity match the approved pin.",
+        explanation: "Definition SHA-256 and server identity match the approved pin. Note: matching hash proves immutability, not inherent safety.",
       });
     }
 
@@ -427,6 +597,7 @@ export class ToolIntegrityStore {
         approvedHash: approved.definitionHash,
         serverIdentityChanged: false,
         requiresReapproval: false,
+        quarantined: false,
         diffs: [],
         approvedAt: approved.approvedAt,
         policyVersion: approved.policyVersion,
@@ -514,6 +685,17 @@ export class ToolIntegrityStore {
 
     const nextPins = { ...read.file.pins, [key]: record };
     this.writeStore(nextPins);
+    this.writeAuditEvent({
+      event: existing ? "tool.reapproved" : "tool.approved",
+      serverId: input.identity.serverId,
+      serverName: input.identity.serverName,
+      toolName: input.tool.name,
+      definitionHash,
+      previousHash: existing?.definitionHash ?? null,
+      serverIdentityHash,
+      approvedBy: input.approvedBy,
+      policyVersion: input.policyVersion,
+    });
     return record;
   }
 
@@ -524,9 +706,17 @@ export class ToolIntegrityStore {
     }
     const key = pinKey(serverId, toolName);
     if (!Object.hasOwn(read.file.pins, key)) return { revoked: false };
+    const prev = read.file.pins[key];
     const nextPins = { ...read.file.pins };
     delete nextPins[key];
     this.writeStore(nextPins);
+    this.writeAuditEvent({
+      event: "tool.revoked",
+      serverId,
+      serverName: prev.serverName,
+      toolName,
+      previousHash: prev.definitionHash,
+    });
     return { revoked: true };
   }
 
@@ -536,6 +726,7 @@ export class ToolIntegrityStore {
   ): { allowed: boolean; status: ToolPinStatus; reason: string; pin?: ToolPinRecord } {
     const report = this.compareToolDefinitions(identity, [liveTool]);
     if (!report.storeIntegrityOk) {
+      this.writeAuditEvent({ event: "tool.blocked-store-tampered", serverId: identity.serverId, toolName: liveTool.name });
       return {
         allowed: false,
         status: "REQUIRES_REAPPROVAL",
@@ -559,6 +750,14 @@ export class ToolIntegrityStore {
         pin: pins.find((p) => p.toolName === liveTool.name),
       };
     }
+    this.writeAuditEvent({
+      event: "tool.quarantined-blocked",
+      serverId: identity.serverId,
+      serverName: identity.serverName,
+      toolName: liveTool.name,
+      status: entry.status,
+      reason: entry.explanation,
+    });
     return {
       allowed: false,
       status: entry.status,

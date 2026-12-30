@@ -16,6 +16,25 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { applyOwnerOnlyPermissions } from "./platform.js";
+import {
+  WinFsError,
+  parseWindowsPathSecurity,
+  win32SafeAtomicWriteNoFollowSync,
+  win32SafeReadFileNoFollowSync,
+} from "./windows-fs.js";
+
+export {
+  WinFsError,
+  classifyReparseTag,
+  evaluateWindowsHandleMetadata,
+  normalizeWindowsPathForCompare,
+  parseWindowsPathSecurity,
+  REPARSE_TAGS,
+  win32InspectPathHandleSync,
+  win32SafeAtomicWriteNoFollowSync,
+  win32SafeReadFileNoFollowSync,
+  WindowsHandleSession,
+} from "./windows-fs.js";
 
 const SYSTEM_SYMLINK_ROOTS = new Set(["/tmp", "/var", "/etc"]);
 const HAS_NOFOLLOW = typeof constants.O_NOFOLLOW === "number" && constants.O_NOFOLLOW !== 0;
@@ -53,12 +72,16 @@ export interface SafeReadOptions {
   allowDarwinSystemRoots?: boolean;
   maxBytes?: number;
   hooks?: SafeFsHooks;
+  /** On Windows, use the native Win32 handle-based backend (`CreateFileW` + `FILE_FLAG_OPEN_REPARSE_POINT`). */
+  windowsHandleBackend?: "auto" | "required";
 }
 
 export interface SafeWriteOptions {
   rejectHardlinks?: boolean;
   allowDarwinSystemRoots?: boolean;
   hooks?: SafeFsHooks;
+  /** On Windows, use the native Win32 handle-based backend (`CreateFileW` + `MoveFileExW`). */
+  windowsHandleBackend?: "auto" | "required";
 }
 
 export interface InodeId {
@@ -131,7 +154,21 @@ export function verifyAncestorsNoSymlink(
   options: { allowDarwinSystemRoots?: boolean; stopAtMissing?: boolean } = {},
 ): { parentPath: string; parentStat: Stats; parentFd?: number; ancestors: AncestorPin[] } {
   const allowSys = options.allowDarwinSystemRoots ?? true;
+  if (process.platform === "win32") {
+    const rawCheck = parseWindowsPathSecurity(rawPath, { rejectDotDot: false, allowUnc: true });
+    if (!rawCheck.ok) {
+      if (rawCheck.rule !== "path.non-absolute") {
+        throw new SafeFsError(rawCheck.rule, rawCheck.reason);
+      }
+    }
+  }
   const resolved = resolve(rawPath);
+  if (process.platform === "win32") {
+    const resolvedCheck = parseWindowsPathSecurity(resolved, { rejectDotDot: true, allowUnc: true });
+    if (!resolvedCheck.ok) {
+      throw new SafeFsError(resolvedCheck.rule, resolvedCheck.reason);
+    }
+  }
   const segs = resolved.split(sep).filter(Boolean);
   const isRootAbs = resolved.startsWith("/");
   const rootPath = isRootAbs ? "/" : (resolved.match(/^[A-Za-z]:\\/)?.[0] ?? sep);
@@ -230,6 +267,23 @@ export function verifyAncestorsNoSymlink(
  * the target itself, and verifies inode stability between lstat() and fstat(fd).
  */
 export function safeReadFileBufferNoFollow(filePath: string, options: SafeReadOptions = {}): { buffer: Buffer; stat: Stats; realPath: string } {
+  const useWinHandle =
+    process.platform === "win32" &&
+    (options.windowsHandleBackend === "required" || process.env.PINCULLIS_WINDOWS_HANDLE_FS === "1");
+  if (useWinHandle) {
+    try {
+      const res = win32SafeReadFileNoFollowSync(resolve(filePath), {
+        rejectHardlinks: options.rejectHardlinks,
+        maxBytes: options.maxBytes,
+        hooks: options.hooks,
+      });
+      const st = lstatSync(res.canonicalPath);
+      return { buffer: res.buffer, stat: st, realPath: res.canonicalPath };
+    } catch (e) {
+      if (e instanceof WinFsError) throw new SafeFsError(e.rule, e.message, e.code);
+      throw e;
+    }
+  }
   const resolved = resolve(filePath);
   const parentResolved = dirname(resolved);
   const verifiedParent = verifyAncestorsNoSymlink(parentResolved, {
@@ -325,6 +379,20 @@ export function safeAtomicWriteNoFollow(
   mode: number,
   options: SafeWriteOptions = {},
 ): string {
+  const useWinHandle =
+    process.platform === "win32" &&
+    (options.windowsHandleBackend === "required" || process.env.PINCULLIS_WINDOWS_HANDLE_FS === "1");
+  if (useWinHandle) {
+    try {
+      return win32SafeAtomicWriteNoFollowSync(resolve(targetPath), content, mode, {
+        rejectHardlinks: options.rejectHardlinks,
+        hooks: options.hooks,
+      });
+    } catch (e) {
+      if (e instanceof WinFsError) throw new SafeFsError(e.rule, e.message, e.code);
+      throw e;
+    }
+  }
   const resolved = resolve(targetPath);
   const verifiedParent = verifyAncestorsNoSymlink(dirname(resolved), {
     allowDarwinSystemRoots: options.allowDarwinSystemRoots ?? true,

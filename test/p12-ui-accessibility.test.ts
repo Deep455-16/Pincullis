@@ -31,11 +31,20 @@ describe("Milestone H & Enterprise Control Center: Ethical UI/UX & WCAG 2.2 AA A
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain('aria-labelledby="modal-title"');
+    expect(html).toContain('id="sr-announcer"');
+    expect(html).toContain('id="sr-alert-announcer"');
+    expect(html).toContain('role="tabpanel"');
     expect(html).toContain('id="nav-collapse-btn"');
 
     const appSrc = readFileSync(resolve(process.cwd(), "desktop/ui/src/app.ts"), "utf8");
     expect(appSrc).toContain('e.key === "Escape"');
     expect(appSrc).toContain('e.key === "ArrowDown"');
+    expect(appSrc).toContain('e.key === "Home"');
+    expect(appSrc).toContain('e.key === "End"');
+    expect(appSrc).toContain("attachFocusTrap");
+    expect(appSrc).toContain("setBackgroundInert");
+    expect(appSrc).toContain('aria-controls="view-body"');
+    expect(appSrc).toContain('<th scope="col">');
     expect(appSrc).toContain("prefers-color-scheme: light");
     // All 15 Control Center sections
     for (const label of [

@@ -71,11 +71,13 @@
         </div>
         <div id="topbar-actions" class="topbar-actions"></div>
       </header>
-      <section id="view-body" class="view-body" aria-live="polite">
+      <section id="view-body" class="view-body" role="tabpanel" tabindex="-1">
         <div class="empty-state">Initializing Pincullis security backend...</div>
       </section>
     </main>
   </div>
+  <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-alert-announcer" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
   <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
   <script type="module" src="./dist/app.js"></script>

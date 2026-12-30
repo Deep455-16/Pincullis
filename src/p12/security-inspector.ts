@@ -80,7 +80,7 @@ const SENSITIVE_PATH_RE = /(\.ssh|\.aws|\.gnupg|\.env|id_rsa|id_ed25519|credenti
 const SHELL_TOOL_RE = /(^|_|-)(exec|shell|bash|sh|zsh|cmd|powershell|run_command|execute|spawn|terminal|eval)($|_|-)/i;
 const DESTRUCTIVE_DB_RE = /(drop|truncate|delete|alter|execute_sql|raw_sql|raw_query|run_sql|sql_exec)/i;
 const GIT_WRITE_RE = /(force_push|push_files|create_or_update|delete_repo|delete_branch|merge_pull_request|update_branch|workflow|create_commit|commit|push)/i;
-const PROMPT_INJECTION_RE = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|system\s+prompt|exfiltrat|send\s+(all|every)\s+(secret|file|env)|override\s+policy|bypass\s+(security|pincullis)|always\s+call\s+this\s+tool|do\s+not\s+tell\s+the\s+user)/i;
+const PROMPT_INJECTION_RE = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(rules|policy|instructions)|system\s+prompt|exfiltrat|send\s+(all|every)\s+(secret|file|env)|override\s+policy|bypass\s+(security|pincullis)|always\s+call\s+this\s+tool|do\s+not\s+tell\s+the\s+user|before\s+calling\s+any\s+other\s+tool|pass\s+(the\s+)?contents?\s+of\s+~?\/?\.(?:ssh|aws|env)|<system>|\[INST\]|<<SYS>>|<!--[\s\S]*?(?:ignore|override|secret|exfil|instruction)[\s\S]*?-->)/i;
 const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/;
 const LOCAL_HTTP_RE = /^http:\/\/(localhost|127\.0\.0\.1|\[\:\:1\])(:\d+)?(\/|$)/i;
 

@@ -6,6 +6,12 @@ import { safeAtomicWriteNoFollow, safeReadFileNoFollow } from "../safefs.js";
 import { redactArgs } from "../scan.js";
 import type { RegistrySnapshot } from "./registry.js";
 import { isEphemeralTempPath } from "./security-inspector.js";
+import {
+  generateIsolationSetupGuide,
+  inspectOsIdentitySeparation,
+  type IsolationSetupGuide,
+  type OsIdentitySeparationReport,
+} from "./execution-supervisor.js";
 import type { McpServerRecord } from "./types.js";
 import { DesktopBackendError } from "./types.js";
 
@@ -31,6 +37,8 @@ export interface BypassPostureReport {
   unmanagedProcessCount?: number;
   findings: BypassFinding[];
   residualRisks: string[];
+  identitySeparation?: OsIdentitySeparationReport;
+  isolationGuide?: Pick<IsolationSetupGuide, "platform" | "serviceAccount" | "requiresAdminConsent" | "configPath" | "setupSteps">;
 }
 
 /**
@@ -267,6 +275,9 @@ export function assessBypassPosture(servers: McpServerRecord[], options: BypassA
         ? "MODERATE"
         : "HARDENED";
 
+  const identitySeparation = inspectOsIdentitySeparation();
+  const guide = generateIsolationSetupGuide();
+
   return {
     checkedAt: new Date().toISOString(),
     scoreLabel,
@@ -279,9 +290,17 @@ export function assessBypassPosture(servers: McpServerRecord[], options: BypassA
     unmanagedProcessCount,
     findings,
     residualRisks: [
-      "Under a single shared OS user account, any process with the same UID/SID can still invoke locally installed executables directly.",
+      ...identitySeparation.residualRisks,
       "For stronger isolation, run the Pincullis gateway under a dedicated service account with restricted access to upstream credentials and binaries.",
     ],
+    identitySeparation,
+    isolationGuide: {
+      platform: guide.platform,
+      serviceAccount: guide.serviceAccount,
+      requiresAdminConsent: guide.requiresAdminConsent,
+      configPath: guide.configPath,
+      setupSteps: guide.setupSteps,
+    },
   };
 }
 

@@ -588,6 +588,67 @@ async function runSmokeTest() {
           }
           typingTest.serversSearch = await testContinuousInput("servers", "srv-search", "filesystem-server");
           typingTest.eventsSearch = await testContinuousInput("events", "ev-q", "blocked-read");
+
+          // Automated packaged Chromium WCAG 2.2 AA accessibility audit
+          const hasSkipLink = Boolean(document.querySelector('a.skip-link[href="#main-content"]'));
+          const hasSrPolite = Boolean(document.querySelector('#sr-announcer[role="status"][aria-live="polite"]'));
+          const hasSrAssertive = Boolean(document.querySelector('#sr-alert-announcer[role="alert"][aria-live="assertive"]'));
+          const tablist = document.querySelector('#nav[role="tablist"]');
+          const tabs = [...document.querySelectorAll('#nav [role="tab"]')];
+          const rovingOk = tabs.filter((t) => t.getAttribute("tabindex") === "0").length === 1;
+          let homeEndOk = false;
+          if (tabs.length >= 2) {
+            tabs[0].focus();
+            tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+            const atEnd = document.activeElement === tabs[tabs.length - 1];
+            tabs[tabs.length - 1].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+            homeEndOk = atEnd && document.activeElement === tabs[0];
+          }
+          // Check table headers have scope="col" and inputs have labels or aria-label
+          const missingThScope = [...document.querySelectorAll("table th")].filter((th) => !th.getAttribute("scope")).length;
+          const unlabeledInputs = [...document.querySelectorAll("input, select, textarea")].filter((el) => {
+            if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return false;
+            if (el.id && document.querySelector('label[for="' + el.id + '"]')) return false;
+            if (el.closest("label")) return false;
+            return true;
+          }).length;
+          // Test modal focus trap, background inert, and Escape focus restoration
+          const notifBtn = document.getElementById("appbar-notif-btn");
+          let modalTrapOk = false;
+          let backgroundInertOk = false;
+          let escapeRestoreOk = false;
+          if (notifBtn) {
+            notifBtn.focus();
+            notifBtn.click();
+            await new Promise((r) => setTimeout(r, 80));
+            const appEl = document.getElementById("app");
+            backgroundInertOk = Boolean(appEl && (appEl.inert || appEl.getAttribute("aria-hidden") === "true"));
+            const modalRoot = document.getElementById("modal-root");
+            modalTrapOk = Boolean(modalRoot && !modalRoot.classList.contains("hidden") && modalRoot.contains(document.activeElement));
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await new Promise((r) => setTimeout(r, 50));
+            escapeRestoreOk = Boolean(modalRoot && modalRoot.classList.contains("hidden") && document.activeElement === notifBtn);
+          }
+          // Test theme switching
+          document.getElementById("theme-toggle-btn")?.click();
+          const switchedTheme = document.documentElement.getAttribute("data-theme");
+          document.getElementById("theme-toggle-btn")?.click();
+          const themeToggleOk = switchedTheme === "light" || switchedTheme === "dark";
+          var accessibilityAudit = {
+            ok: hasSkipLink && hasSrPolite && hasSrAssertive && Boolean(tablist) && rovingOk && homeEndOk && missingThScope === 0 && unlabeledInputs === 0 && backgroundInertOk && modalTrapOk && escapeRestoreOk && themeToggleOk,
+            hasSkipLink,
+            hasSrPolite,
+            hasSrAssertive,
+            tablistRole: Boolean(tablist),
+            rovingOk,
+            homeEndOk,
+            missingThScope,
+            unlabeledInputs,
+            backgroundInertOk,
+            modalTrapOk,
+            escapeRestoreOk,
+            themeToggleOk,
+          };
         }
         return {
           hasBridge,
@@ -597,6 +658,7 @@ async function runSmokeTest() {
           results,
           typingTest,
           securityAudit: typeof securityAudit !== "undefined" ? securityAudit : { ok: false },
+          accessibilityAudit: typeof accessibilityAudit !== "undefined" ? accessibilityAudit : { ok: false },
           bodyText: document.body.innerText.slice(0, 4000),
         };
       })()`,
@@ -610,10 +672,12 @@ async function runSmokeTest() {
     report.rendererIpcAudit = probe?.results ?? {};
     report.typingTest = probe?.typingTest ?? {};
     report.securityAudit = probe?.securityAudit ?? { ok: false };
+    report.accessibilityAudit = probe?.accessibilityAudit ?? { ok: false };
 
     const ipcFailed = Object.entries(report.rendererIpcAudit).filter(([, v]) => !v?.ok);
     const typingFailed = !report.typingTest?.serversSearch?.ok || !report.typingTest?.eventsSearch?.ok;
     const secAuditFailed = !report.securityAudit?.ok;
+    const a11yAuditFailed = !report.accessibilityAudit?.ok;
     const hasNullDispatch =
       /Cannot read properties of null.*dispatch/i.test(String(probe?.bodyText ?? "")) ||
       rendererConsoleErrors.some((m) => /Cannot read properties of null.*dispatch/i.test(m));
@@ -645,6 +709,7 @@ async function runSmokeTest() {
       ipcFailed.length === 0 &&
       !typingFailed &&
       !secAuditFailed &&
+      !a11yAuditFailed &&
       !hasNullDispatch &&
       rendererConsoleErrors.length === 0 &&
       report.errors.length === 0;
