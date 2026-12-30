@@ -104,7 +104,7 @@ If initialization fails, open **Diagnostics** and use **Reinitialize Backend**.
 ### Overview
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" width="900" alt="Overview dashboard">
+  <img src="docs/overview.png" width="900" alt="Overview dashboard">
   <br><em>Overview: connected IDEs, MCP servers, pending approvals and recent decisions.</em>
 </p>
 
@@ -113,7 +113,7 @@ Read **Protected** and **Needs Attention** first. A connected IDE or a running g
 ### IDEs & Agents
 
 <p align="center">
-  <img src="docs/screenshots/ides-agents.png" width="900" alt="IDEs and agents discovery">
+  <img src="docs/ides-agents.png" width="900" alt="IDEs and agents discovery">
   <br><em>IDEs & Agents: what was detected, and whether it is protected.</em>
 </p>
 
@@ -122,7 +122,7 @@ Adapters exist for Google Antigravity, Cursor, Claude Desktop, VS Code and custo
 ### Workspace
 
 <p align="center">
-  <img src="docs/screenshots/workspace.png" width="900" alt="Workspace view">
+  <img src="docs/workspace.png" width="900" alt="Workspace view">
   <br><em>Workspace: servers per environment and the live allow/block stream with the rule that decided each call.</em>
 </p>
 
@@ -130,7 +130,7 @@ Adapters exist for Google Antigravity, Cursor, Claude Desktop, VS Code and custo
 ### Protection Gates
 
 <p align="center">
-  <img src="docs/screenshots/protection-gates.png" width="900" alt="Protection gates">
+  <img src="docs/protection-gates.png" width="900" alt="Protection gates">
   <br><em>Protection Gates: 12 global criteria and the state of each integration.</em>
 </p>
 
@@ -146,7 +146,7 @@ The global criteria can all pass while an integration stays **PARTIALLY_PROTECTE
 ### Diagnostics
 
 <p align="center">
-  <img src="docs/screenshots/diagnostics.png" width="900" alt="Diagnostics">
+  <img src="docs/diagnostics.png" width="900" alt="Diagnostics">
   <br><em>Diagnostics: 15 subsystem checks with recovery actions.</em>
 </p>
 
@@ -192,12 +192,12 @@ The skill is a conversational front end to the same backend as the desktop app. 
 Install it from **Skills & Agent Commands** with **Install /pincullis for All IDEs**. Installing the skill alone does not install the desktop app.
 
 <p align="center">
-  <img src="docs/screenshots/skills.png" width="900" alt="Skills and agent commands">
+  <img src="docs/skills.png" width="900" alt="Skills and agent commands">
   <br><em>Install status per IDE, and a command box that runs against the shared backend.</em>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/skill-pins.png" width="900" alt="The skill running in Antigravity">
+  <img src="docs/skill-pins.png" width="900" alt="The skill running in Antigravity">
   <br><em>In Antigravity: an unknown command is rejected, and `pins` reports zero approved pins.</em>
 </p>
 
