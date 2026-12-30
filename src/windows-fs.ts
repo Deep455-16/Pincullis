@@ -429,7 +429,7 @@ export const WIN32_HANDLE_PS_SCRIPT = [
   "function Invoke-WinFsOp($req) {",
   "  $op = [string]$req.op",
   "  $path = [string]$req.path",
-  "  function Get-HandleMeta($p, $shareMode, $access) {",
+  "  function Get-HandleMeta($p, $shareMode, $access, $withSddl) {",
   "    $flags = [PincullisWinFs]::FILE_FLAG_OPEN_REPARSE_POINT -bor [PincullisWinFs]::FILE_FLAG_BACKUP_SEMANTICS",
   "    $h = [PincullisWinFs]::CreateFileW($p, $access, $shareMode, [IntPtr]::Zero, [PincullisWinFs]::OPEN_EXISTING, $flags, [IntPtr]::Zero)",
   "    if ($h.IsInvalid) { $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); return @{ ok = $false; win32Error = $err; path = $p } }",
@@ -440,13 +440,26 @@ export const WIN32_HANDLE_PS_SCRIPT = [
   "      $fp = [PincullisWinFs]::GetFinalPath($h)",
   "      $sz = ([uint64]$info.FileSizeHigh -shl 32) -bor [uint64]$info.FileSizeLow",
   "      $sddl = $null",
-  "      if ($req.includeSddl) { try { $sddl = (Get-Acl -LiteralPath $p).Sddl } catch { $sddl = '' } }",
+  "      if ($withSddl) { try { $sddl = (Get-Acl -LiteralPath $p).Sddl } catch { $sddl = '' } }",
   "      return @{ ok = $true; path = $p; finalPath = $fp; fileType = [int]$ft; fileAttributes = [uint32]$info.FileAttributes; reparseTag = [uint32]$tag; nNumberOfLinks = [uint32]$info.NumberOfLinks; sizeBytes = [double]$sz; identity = @{ volumeSerialNumber = [uint32]$info.VolumeSerialNumber; fileIndexHigh = [uint32]$info.FileIndexHigh; fileIndexLow = [uint32]$info.FileIndexLow }; sddl = $sddl }",
   "    } finally { $h.Dispose() }",
   "  }",
   "  if ($op -eq 'inspect') {",
   "    $share = [PincullisWinFs]::FILE_SHARE_READ -bor [PincullisWinFs]::FILE_SHARE_WRITE -bor [PincullisWinFs]::FILE_SHARE_DELETE",
-  "    return Get-HandleMeta $path $share 0",
+  "    return Get-HandleMeta $path $share 0 ([bool]$req.includeSddl)",
+  "  }",
+  "  if ($op -eq 'inspectChain') {",
+  "    $share = [PincullisWinFs]::FILE_SHARE_READ -bor [PincullisWinFs]::FILE_SHARE_WRITE -bor [PincullisWinFs]::FILE_SHARE_DELETE",
+  "    $arr = @($req.paths)",
+  "    $results = New-Object System.Collections.ArrayList",
+  "    for ($i = 0; $i -lt $arr.Count; $i++) {",
+  "      $pItem = [string]$arr[$i]",
+  "      $isLast = ($i -eq ($arr.Count - 1))",
+  "      $res = Get-HandleMeta $pItem $share 0 ($isLast -and [bool]$req.includeSddlOnLast)",
+  "      $null = $results.Add($res)",
+  "      if (-not $res.ok) { return @{ ok = $false; failedPath = $pItem; win32Error = $res.win32Error; results = $results } }",
+  "    }",
+  "    return @{ ok = $true; results = $results }",
   "  }",
   "  if ($op -eq 'read') {",
   "    $flags = [PincullisWinFs]::FILE_FLAG_OPEN_REPARSE_POINT",
@@ -521,18 +534,20 @@ export const WIN32_HANDLE_PS_SCRIPT = [
   "}",
 ].join("\n");
 
+const WIN32_HANDLE_PS_ENCODED = Buffer.from(WIN32_HANDLE_PS_SCRIPT, "utf16le").toString("base64");
+
 function winPowerShellExe(): string {
   const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
   return join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 
-function runOneShotWinFs(req: Record<string, unknown>, timeoutMs = 20_000): Record<string, unknown> {
+function runOneShotWinFs(req: Record<string, unknown>, timeoutMs = 45_000): Record<string, unknown> {
   if (process.platform !== "win32") {
     throw new WinFsError("winfs.unsupported", "Win32 handle filesystem backend is only available on Windows");
   }
   const r = spawnSync(
     winPowerShellExe(),
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WIN32_HANDLE_PS_SCRIPT],
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", WIN32_HANDLE_PS_ENCODED],
     {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -569,7 +584,7 @@ export class WindowsHandleSession {
     if (this.proc && !this.proc.killed) return this.proc;
     const proc = spawn(
       winPowerShellExe(),
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WIN32_HANDLE_PS_SCRIPT],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", WIN32_HANDLE_PS_ENCODED],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: winSystemEnv() },
     );
     proc.stdout.setEncoding("utf8");
@@ -649,30 +664,36 @@ export function win32InspectPathHandleSync(
   const parsed = parseWindowsPathSecurity(targetPath, { rejectDotDot: true, allowUnc: options.allowUnc ?? true });
   if (!parsed.ok) throw new WinFsError(parsed.rule, parsed.reason);
 
-  const ancestors: WindowsHandleMetadata[] = [];
+  const paths: string[] = [parsed.root];
   let cur = parsed.root;
-  // Verify root first
-  const rootRaw = runOneShotWinFs({ op: "inspect", path: cur, includeSddl: false });
-  if (!rootRaw.ok) {
-    throw new WinFsError("path.inaccessible", `cannot open Windows root "${cur}" (win32=${String(rootRaw.win32Error ?? "?")})`);
+  for (const seg of parsed.segments) {
+    cur = cur.endsWith("\\") ? `${cur}${seg}` : `${cur}\\${seg}`;
+    paths.push(cur);
   }
-  const rootMeta = asHandleMeta(rootRaw);
-  const rootCheck = evaluateWindowsHandleMetadata(rootMeta, { expectedKind: "dir", allowShortNameAlias: true });
-  if (!rootCheck.ok) throw new WinFsError(rootCheck.rule, rootCheck.reason);
-  ancestors.push(rootMeta);
 
-  for (let i = 0; i < parsed.segments.length; i++) {
-    cur = cur.endsWith("\\") ? `${cur}${parsed.segments[i]}` : `${cur}\\${parsed.segments[i]}`;
-    const isLast = i === parsed.segments.length - 1;
-    const raw = runOneShotWinFs({ op: "inspect", path: cur, includeSddl: isLast && Boolean(options.includeSddl) });
-    if (!raw.ok) {
-      throw new WinFsError("path.inaccessible", `cannot open Windows path "${cur}" (win32=${String(raw.win32Error ?? "?")})`);
-    }
-    const meta = asHandleMeta(raw);
+  const chainRes = runOneShotWinFs({
+    op: "inspectChain",
+    paths,
+    includeSddlOnLast: Boolean(options.includeSddl),
+  });
+  if (!chainRes.ok) {
+    const failedPath = String(chainRes.failedPath ?? targetPath);
+    throw new WinFsError("path.inaccessible", `cannot open Windows path "${failedPath}" (win32=${String(chainRes.win32Error ?? "?")})`);
+  }
+  const rawResults = Array.isArray(chainRes.results) ? (chainRes.results as Array<Record<string, unknown>>) : [];
+  if (rawResults.length !== paths.length) {
+    throw new WinFsError("winfs.backend-error", `inspectChain returned ${rawResults.length} results for ${paths.length} paths`);
+  }
+
+  const ancestors: WindowsHandleMetadata[] = [];
+  for (let i = 0; i < rawResults.length; i++) {
+    const isLast = i === rawResults.length - 1;
+    const isRoot = i === 0;
+    const meta = asHandleMeta(rawResults[i]);
     const check = evaluateWindowsHandleMetadata(meta, {
-      expectedKind: isLast ? options.expectedKind : "dir",
+      expectedKind: isLast && !isRoot ? options.expectedKind : "dir",
       rejectHardlinks: isLast ? options.rejectHardlinks : false,
-      allowShortNameAlias: parsed.hasShortName83,
+      allowShortNameAlias: isRoot || parsed.hasShortName83,
     });
     if (!check.ok) throw new WinFsError(check.rule, check.reason);
     if (isLast) {
@@ -681,7 +702,8 @@ export function win32InspectPathHandleSync(
     ancestors.push(meta);
   }
 
-  return { meta: rootMeta, canonicalPath: rootCheck.canonicalPath, ancestors };
+  const rootMeta = asHandleMeta(rawResults[0]);
+  return { meta: rootMeta, canonicalPath: rootMeta.finalPath, ancestors };
 }
 
 export interface Win32SafeReadOptions {

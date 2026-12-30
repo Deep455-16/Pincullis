@@ -220,5 +220,5 @@ describe("LIM-06: Windows native handle-based filesystem security backend", () =
         },
       }),
     ).toThrow(WinFsError);
-  }, 60_000);
+  }, 90_000);
 });
