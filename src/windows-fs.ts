@@ -1,9 +1,12 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   applyOwnerOnlyPermissions,
   parseWindowsSddlAllowSids,
+  removeTempDirSync,
   windowsSddlPrincipalAllowed,
   winSystemEnv,
 } from "./platform.js";
@@ -534,7 +537,31 @@ export const WIN32_HANDLE_PS_SCRIPT = [
   "}",
 ].join("\n");
 
-const WIN32_HANDLE_PS_ENCODED = Buffer.from(WIN32_HANDLE_PS_SCRIPT, "utf16le").toString("base64");
+let cachedWinFsScriptPath: string | undefined;
+let cachedWinFsScriptDir: string | undefined;
+
+function ensureWinFsScriptPath(): string {
+  if (cachedWinFsScriptPath && existsSync(cachedWinFsScriptPath)) {
+    return cachedWinFsScriptPath;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "pc-winfs-"));
+  applyOwnerOnlyPermissions(dir, 0o700, true);
+  const scriptPath = join(dir, "winfs-helper.ps1");
+  writeFileSync(scriptPath, WIN32_HANDLE_PS_SCRIPT + "\n", { encoding: "utf8" });
+  applyOwnerOnlyPermissions(scriptPath, 0o600, false);
+  cachedWinFsScriptDir = dir;
+  cachedWinFsScriptPath = scriptPath;
+  process.once("exit", () => {
+    try {
+      if (cachedWinFsScriptDir && existsSync(cachedWinFsScriptDir)) {
+        removeTempDirSync(cachedWinFsScriptDir);
+      }
+    } catch {
+      // best-effort cleanup on exit
+    }
+  });
+  return scriptPath;
+}
 
 function winPowerShellExe(): string {
   const root = process.env.SystemRoot || process.env.windir || "C:\\Windows";
@@ -545,9 +572,10 @@ function runOneShotWinFs(req: Record<string, unknown>, timeoutMs = 45_000): Reco
   if (process.platform !== "win32") {
     throw new WinFsError("winfs.unsupported", "Win32 handle filesystem backend is only available on Windows");
   }
+  const scriptPath = ensureWinFsScriptPath();
   const r = spawnSync(
     winPowerShellExe(),
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", WIN32_HANDLE_PS_ENCODED],
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
     {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -571,23 +599,37 @@ function runOneShotWinFs(req: Record<string, unknown>, timeoutMs = 45_000): Reco
 
 /**
  * Persistent PowerShell session compiling PincullisWinFs once for repeated handle ops.
+ * Uses an owner-only `-File` helper script to avoid Windows' 32,767-char command-line ceiling
+ * and repeated `Add-Type` / `csc.exe` compilation overhead.
  */
 export class WindowsHandleSession {
   private proc: ChildProcessWithoutNullStreams | undefined;
   private buffer = "";
-  private readonly waiters: Array<{ resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }> = [];
+  private stderrBuf = "";
+  private readonly waiters: Array<{
+    resolve: (v: Record<string, unknown>) => void;
+    reject: (e: Error) => void;
+    timer: NodeJS.Timeout;
+  }> = [];
 
   private ensureStarted(): ChildProcessWithoutNullStreams {
     if (process.platform !== "win32") {
       throw new WinFsError("winfs.unsupported", "WindowsHandleSession is only available on Windows");
     }
     if (this.proc && !this.proc.killed) return this.proc;
+    const scriptPath = ensureWinFsScriptPath();
+    this.stderrBuf = "";
+    this.buffer = "";
     const proc = spawn(
       winPowerShellExe(),
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", WIN32_HANDLE_PS_ENCODED],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: winSystemEnv() },
     );
     proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (chunk: string) => {
+      this.stderrBuf = (this.stderrBuf + chunk).slice(-2048);
+    });
     proc.stdout.on("data", (chunk: string) => {
       this.buffer += chunk;
       let nl: number;
@@ -597,6 +639,7 @@ export class WindowsHandleSession {
         if (!line) continue;
         const w = this.waiters.shift();
         if (!w) continue;
+        clearTimeout(w.timer);
         try {
           w.resolve(JSON.parse(line) as Record<string, unknown>);
         } catch (e) {
@@ -605,8 +648,16 @@ export class WindowsHandleSession {
       }
     });
     proc.on("exit", (code) => {
+      const detail = this.stderrBuf.trim().slice(0, 400);
       while (this.waiters.length) {
-        this.waiters.shift()!.reject(new WinFsError("winfs.backend-error", `WindowsHandleSession exited (${code})`));
+        const w = this.waiters.shift()!;
+        clearTimeout(w.timer);
+        w.reject(
+          new WinFsError(
+            "winfs.backend-error",
+            `WindowsHandleSession exited (${code})${detail ? `: ${detail}` : ""}`,
+          ),
+        );
       }
       this.proc = undefined;
     });
@@ -614,15 +665,240 @@ export class WindowsHandleSession {
     return proc;
   }
 
-  request(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  request(payload: Record<string, unknown>, timeoutMs = 45_000): Promise<Record<string, unknown>> {
     const proc = this.ensureStarted();
     return new Promise((resolve, reject) => {
-      this.waiters.push({ resolve, reject });
+      const timer = setTimeout(() => {
+        const idx = this.waiters.findIndex((item) => item.timer === timer);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(new WinFsError("winfs.timeout", `WindowsHandleSession request timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.waiters.push({ resolve, reject, timer });
       proc.stdin.write(JSON.stringify(payload) + "\n", "utf8");
     });
   }
 
+  async inspectPath(
+    targetPath: string,
+    options: { expectedKind?: "file" | "dir"; rejectHardlinks?: boolean; includeSddl?: boolean; allowUnc?: boolean } = {},
+  ): Promise<{ meta: WindowsHandleMetadata; canonicalPath: string; ancestors: WindowsHandleMetadata[] }> {
+    const parsed = parseWindowsPathSecurity(targetPath, { rejectDotDot: true, allowUnc: options.allowUnc ?? true });
+    if (!parsed.ok) throw new WinFsError(parsed.rule, parsed.reason);
+
+    const paths: string[] = [parsed.root];
+    let cur = parsed.root;
+    for (const seg of parsed.segments) {
+      cur = cur.endsWith("\\") ? `${cur}${seg}` : `${cur}\\${seg}`;
+      paths.push(cur);
+    }
+
+    const chainRes = await this.request({
+      op: "inspectChain",
+      paths,
+      includeSddlOnLast: Boolean(options.includeSddl),
+    });
+    if (!chainRes.ok) {
+      const failedPath = String(chainRes.failedPath ?? targetPath);
+      throw new WinFsError("path.inaccessible", `cannot open Windows path "${failedPath}" (win32=${String(chainRes.win32Error ?? "?")})`);
+    }
+    const rawResults = Array.isArray(chainRes.results) ? (chainRes.results as Array<Record<string, unknown>>) : [];
+    if (rawResults.length !== paths.length) {
+      throw new WinFsError("winfs.backend-error", `inspectChain returned ${rawResults.length} results for ${paths.length} paths`);
+    }
+
+    const ancestors: WindowsHandleMetadata[] = [];
+    for (let i = 0; i < rawResults.length; i++) {
+      const isLast = i === rawResults.length - 1;
+      const isRoot = i === 0;
+      const meta = asHandleMeta(rawResults[i]);
+      const check = evaluateWindowsHandleMetadata(meta, {
+        expectedKind: isLast && !isRoot ? options.expectedKind : "dir",
+        rejectHardlinks: isLast ? options.rejectHardlinks : false,
+        allowShortNameAlias: isRoot || parsed.hasShortName83,
+      });
+      if (!check.ok) throw new WinFsError(check.rule, check.reason);
+      if (isLast) {
+        return { meta, canonicalPath: check.canonicalPath, ancestors };
+      }
+      ancestors.push(meta);
+    }
+
+    const rootMeta = asHandleMeta(rawResults[0]);
+    return { meta: rootMeta, canonicalPath: rootMeta.finalPath, ancestors };
+  }
+
+  async safeReadFileNoFollow(
+    filePath: string,
+    options: Win32SafeReadOptions = {},
+  ): Promise<{ buffer: Buffer; meta: WindowsHandleMetadata; canonicalPath: string }> {
+    const parsed = parseWindowsPathSecurity(filePath, { rejectDotDot: true, allowUnc: options.allowUnc ?? true });
+    if (!parsed.ok) throw new WinFsError(parsed.rule, parsed.reason);
+
+    const parentPath = dirname(parsed.normalized);
+    const parentCheck = await this.inspectPath(parentPath, { expectedKind: "dir", allowUnc: options.allowUnc ?? true });
+    const preInspect = await this.request({ op: "inspect", path: parsed.normalized, includeSddl: false });
+    if (!preInspect.ok) {
+      throw new WinFsError("path.inaccessible", `cannot inspect Windows file "${parsed.normalized}" (win32=${String(preInspect.win32Error ?? "?")})`);
+    }
+    const preMeta = asHandleMeta(preInspect);
+    const preValid = evaluateWindowsHandleMetadata(preMeta, {
+      expectedKind: "file",
+      rejectHardlinks: options.rejectHardlinks,
+      maxBytes: options.maxBytes,
+      allowShortNameAlias: parsed.hasShortName83,
+    });
+    if (!preValid.ok) throw new WinFsError(preValid.rule, preValid.reason);
+
+    options.hooks?.afterLstatBeforeOpen?.(parsed.normalized);
+
+    const readRes = await this.request({
+      op: "read",
+      path: parsed.normalized,
+      maxBytes: options.maxBytes,
+    });
+    if (!readRes.ok) {
+      throw new WinFsError("path.inaccessible", `cannot open Windows file "${parsed.normalized}" (win32=${String(readRes.win32Error ?? "?")})`);
+    }
+
+    options.hooks?.afterOpenBeforeVerify?.(parsed.normalized, -1);
+
+    const openMeta = asHandleMeta(readRes.meta as Record<string, unknown>);
+    const openValid = evaluateWindowsHandleMetadata(openMeta, {
+      expectedKind: "file",
+      rejectHardlinks: options.rejectHardlinks,
+      maxBytes: options.maxBytes,
+      expectedFinalPath: preValid.canonicalPath,
+      previousIdentity: preMeta.identity,
+      allowShortNameAlias: parsed.hasShortName83,
+    });
+    if (!openValid.ok) throw new WinFsError(openValid.rule, openValid.reason);
+
+    if (readRes.tooLarge) {
+      throw new WinFsError("path.too-large", `Windows file "${parsed.normalized}" exceeds max size ${options.maxBytes} bytes`);
+    }
+
+    if (readRes.postMeta) {
+      const postMeta = asHandleMeta(readRes.postMeta as Record<string, unknown>);
+      const postValid = evaluateWindowsHandleMetadata(postMeta, {
+        expectedKind: "file",
+        rejectHardlinks: options.rejectHardlinks,
+        expectedFinalPath: openValid.canonicalPath,
+        previousIdentity: openMeta.identity,
+        allowShortNameAlias: parsed.hasShortName83,
+      });
+      if (!postValid.ok) throw new WinFsError(postValid.rule, postValid.reason);
+    }
+
+    const postParentRaw = await this.request({ op: "inspect", path: parentPath, includeSddl: false });
+    if (!postParentRaw.ok) {
+      throw new WinFsError("path.toctou", `parent directory "${parentPath}" became inaccessible during Windows read`);
+    }
+    const postParentMeta = asHandleMeta(postParentRaw);
+    const postParentValid = evaluateWindowsHandleMetadata(postParentMeta, {
+      expectedKind: "dir",
+      expectedFinalPath: parentCheck.canonicalPath,
+      previousIdentity: parentCheck.meta.identity,
+      allowShortNameAlias: parsed.hasShortName83,
+    });
+    if (!postParentValid.ok) throw new WinFsError(postParentValid.rule, postParentValid.reason);
+
+    const contentB64 = typeof readRes.contentB64 === "string" ? readRes.contentB64 : "";
+    const buffer = Buffer.from(contentB64, "base64");
+    return { buffer, meta: openMeta, canonicalPath: openValid.canonicalPath };
+  }
+
+  async safeAtomicWriteNoFollow(
+    targetPath: string,
+    content: string | Buffer,
+    mode: number,
+    options: Win32SafeWriteOptions = {},
+  ): Promise<string> {
+    const parsed = parseWindowsPathSecurity(targetPath, { rejectDotDot: true, allowUnc: options.allowUnc ?? true });
+    if (!parsed.ok) throw new WinFsError(parsed.rule, parsed.reason);
+
+    const parentPath = dirname(parsed.normalized);
+    const parentCheck = await this.inspectPath(parentPath, { expectedKind: "dir", allowUnc: options.allowUnc ?? true });
+
+    const existingRaw = await this.request({ op: "inspect", path: parsed.normalized, includeSddl: false });
+    let existingMeta: WindowsHandleMetadata | undefined;
+    let existingCanonical: string | undefined;
+    if (existingRaw.ok) {
+      existingMeta = asHandleMeta(existingRaw);
+      const exCheck = evaluateWindowsHandleMetadata(existingMeta, {
+        expectedKind: "file",
+        rejectHardlinks: options.rejectHardlinks,
+        allowShortNameAlias: parsed.hasShortName83,
+      });
+      if (!exCheck.ok) throw new WinFsError(exCheck.rule, exCheck.reason);
+      existingCanonical = exCheck.canonicalPath;
+    }
+
+    const tmpPath = join(parentPath, `.${basename(parsed.normalized)}.pincullis-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
+    const data = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+    let createdTmp = false;
+    try {
+      const wtRes = await this.request({ op: "writeTemp", tmpPath, contentB64: data.toString("base64") });
+      if (!wtRes.ok) {
+        throw new WinFsError("path.inaccessible", `cannot create Windows temp file "${tmpPath}" (win32=${String(wtRes.win32Error ?? "?")})`);
+      }
+      createdTmp = true;
+
+      if ((mode & 0o077) === 0) {
+        applyOwnerOnlyPermissions(tmpPath, mode, false);
+      }
+
+      options.hooks?.beforeAtomicRename?.(tmpPath, parsed.normalized);
+
+      const postParentRaw = await this.request({ op: "inspect", path: parentPath, includeSddl: false });
+      if (!postParentRaw.ok) {
+        throw new WinFsError("path.toctou", `parent directory "${parentPath}" disappeared before Windows atomic rename`);
+      }
+      const postParentMeta = asHandleMeta(postParentRaw);
+      const postParentCheck = evaluateWindowsHandleMetadata(postParentMeta, {
+        expectedKind: "dir",
+        expectedFinalPath: parentCheck.canonicalPath,
+        previousIdentity: parentCheck.meta.identity,
+        allowShortNameAlias: parsed.hasShortName83,
+      });
+      if (!postParentCheck.ok) throw new WinFsError(postParentCheck.rule, postParentCheck.reason);
+
+      const postTargetRaw = await this.request({ op: "inspect", path: parsed.normalized, includeSddl: false });
+      if (postTargetRaw.ok) {
+        const postTargetMeta = asHandleMeta(postTargetRaw);
+        const ptCheck = evaluateWindowsHandleMetadata(postTargetMeta, {
+          expectedKind: "file",
+          rejectHardlinks: options.rejectHardlinks,
+          expectedFinalPath: existingCanonical,
+          previousIdentity: existingMeta?.identity,
+          allowShortNameAlias: parsed.hasShortName83,
+        });
+        if (!ptCheck.ok) throw new WinFsError(ptCheck.rule, ptCheck.reason);
+      }
+
+      const mvRes = await this.request({ op: "moveReplace", tmpPath, targetPath: parsed.normalized });
+      if (!mvRes.ok) {
+        throw new WinFsError("path.toctou", `MoveFileExW failed (win32=${String(mvRes.win32Error ?? "?")})`);
+      }
+      createdTmp = false;
+      return parsed.normalized;
+    } finally {
+      if (createdTmp) {
+        try {
+          await this.request({ op: "delete", path: tmpPath });
+        } catch {
+          // best-effort temp cleanup
+        }
+      }
+    }
+  }
+
   close(): void {
+    while (this.waiters.length) {
+      const w = this.waiters.shift()!;
+      clearTimeout(w.timer);
+      w.reject(new WinFsError("winfs.closed", "WindowsHandleSession closed"));
+    }
     try {
       this.proc?.stdin.end();
       this.proc?.kill("SIGKILL");

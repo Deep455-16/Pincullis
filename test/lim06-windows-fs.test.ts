@@ -9,13 +9,11 @@ import {
   FILE_TYPE_DISK,
   REPARSE_TAGS,
   WinFsError,
+  WindowsHandleSession,
   classifyReparseTag,
   evaluateWindowsHandleMetadata,
   normalizeWindowsPathForCompare,
   parseWindowsPathSecurity,
-  win32InspectPathHandleSync,
-  win32SafeAtomicWriteNoFollowSync,
-  win32SafeReadFileNoFollowSync,
   type WindowsHandleMetadata,
 } from "../src/windows-fs.js";
 
@@ -172,7 +170,7 @@ describe("LIM-06: Windows native handle-based filesystem security backend", () =
     expect(goodAcl.ok).toBe(true);
   });
 
-  it("reports honest capabilities and executes native Win32 handle-based operations on Windows", () => {
+  it("reports honest capabilities and executes native Win32 handle-based operations on Windows", async () => {
     const caps = detectCapabilities();
     if (process.platform !== "win32") {
       expect(caps.kernelNoFollow).toBe(true);
@@ -181,7 +179,8 @@ describe("LIM-06: Windows native handle-based filesystem security backend", () =
       return;
     }
 
-    // Native Windows live handle verification
+    // Native Windows live handle verification over one warm PowerShell session
+    // (compiles Add-Type / PincullisWinFs once instead of per-operation).
     expect(caps.kernelNoFollow).toBe(false);
     expect(caps.osSandbox.available).toBe(false);
     expect(caps.windowsHandleFs?.available).toBe(true);
@@ -192,33 +191,43 @@ describe("LIM-06: Windows native handle-based filesystem security backend", () =
     const realTargetDir = join(dir, "real-dir");
     const junctionDir = join(dir, "junction-dir");
     writeFileSync(target, "hello-win32", "utf8");
-    const written = win32SafeAtomicWriteNoFollowSync(target, "updated-win32", 0o600, { rejectHardlinks: true });
-    expect(written).toBeTruthy();
 
-    const read = win32SafeReadFileNoFollowSync(target, { rejectHardlinks: true, maxBytes: 1024 });
-    expect(read.buffer.toString("utf8")).toBe("updated-win32");
+    const session = new WindowsHandleSession();
+    try {
+      const written = await session.safeAtomicWriteNoFollow(target, "updated-win32", 0o600, { rejectHardlinks: true });
+      expect(written).toBeTruthy();
 
-    // NTFS directory junction must be rejected fail-closed
-    mkdirSync(realTargetDir);
-    writeFileSync(join(realTargetDir, "inside.txt"), "x", "utf8");
-    symlinkSync(realTargetDir, junctionDir, "junction");
-    expect(() => win32InspectPathHandleSync(junctionDir, { expectedKind: "dir" })).toThrow(WinFsError);
-    expect(() => win32SafeReadFileNoFollowSync(join(junctionDir, "inside.txt"))).toThrow(WinFsError);
+      const read = await session.safeReadFileNoFollow(target, { rejectHardlinks: true, maxBytes: 1024 });
+      expect(read.buffer.toString("utf8")).toBe("updated-win32");
 
-    // TOCTOU replacement between check and open must be caught by FileIndex mismatch
-    const toctouFile = join(dir, "toctou.txt");
-    writeFileSync(toctouFile, "original", "utf8");
-    expect(() =>
-      win32SafeReadFileNoFollowSync(toctouFile, {
-        hooks: {
-          afterLstatBeforeOpen: (p) => {
-            const alt = join(dir, "replacement.txt");
-            writeFileSync(alt, "swapped-payload", "utf8");
-            rmSync(p);
-            writeFileSync(p, readFileSync(alt, "utf8"), "utf8");
+      // Case-insensitive lookup resolves to the exact same canonical path
+      const upperRead = await session.safeReadFileNoFollow(target.toUpperCase(), { rejectHardlinks: true, maxBytes: 1024 });
+      expect(upperRead.canonicalPath).toBe(read.canonicalPath);
+
+      // NTFS directory junction must be rejected fail-closed
+      mkdirSync(realTargetDir);
+      writeFileSync(join(realTargetDir, "inside.txt"), "x", "utf8");
+      symlinkSync(realTargetDir, junctionDir, "junction");
+      await expect(session.inspectPath(junctionDir, { expectedKind: "dir" })).rejects.toThrow(WinFsError);
+      await expect(session.safeReadFileNoFollow(join(junctionDir, "inside.txt"))).rejects.toThrow(WinFsError);
+
+      // TOCTOU replacement between check and open must be caught by FileIndex mismatch
+      const toctouFile = join(dir, "toctou.txt");
+      writeFileSync(toctouFile, "original", "utf8");
+      await expect(
+        session.safeReadFileNoFollow(toctouFile, {
+          hooks: {
+            afterLstatBeforeOpen: (p) => {
+              const alt = join(dir, "replacement.txt");
+              writeFileSync(alt, "swapped-payload", "utf8");
+              rmSync(p);
+              writeFileSync(p, readFileSync(alt, "utf8"), "utf8");
+            },
           },
-        },
-      }),
-    ).toThrow(WinFsError);
+        }),
+      ).rejects.toThrow(WinFsError);
+    } finally {
+      session.close();
+    }
   }, 90_000);
 });
